@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chizun Zou</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <p>Career notes, public version</p>
+      <h1>Chizun Zou</h1>
+      <p class="lede">Engineer turned project manager, bringing careful technical thinking to building real things.</p>
+      <p class="intro">I spent almost three years as a senior power matching engineer and now manage the construction of a luxury house. I like work where the details have to be right and the plan has to hold up on site.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="work-heading">
+      <h2 id="work-heading">What I do</h2>
+      <div class="switcher" role="group" aria-label="Choose a skill">
+        <button type="button" data-skill="matching" aria-pressed="true">Power matching</button>
+        <button type="button" data-skill="management" aria-pressed="false">Project management</button>
+        <button type="button" data-skill="delivery" aria-pressed="false">Construction delivery</button>
+      </div>
+      <div class="detail">
+        <h3 id="skill-title">Power matching</h3>
+        <p class="dates" id="skill-dates">December 2022 – October 2025</p>
+        <p id="skill-note">Senior power matching engineer for almost three years. The work was technical and had to be exact.</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="path-heading">
+      <h2 id="path-heading">The path in the notes</h2>
+      <ol>
+        <li>Senior power matching engineer<span>December 2022 – October 2025</span></li>
+        <li>Project manager<span>November 2025 – present. Stated result: build a luxury house.</span></li>
+      </ol>
+    </section>
+  </main>
+  <script src="page.js"></script>
+</body>
+</html>
