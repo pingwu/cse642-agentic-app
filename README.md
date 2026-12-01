@@ -17,6 +17,30 @@ The backend keeps three jobs in three files, so you can swap any one without tou
 | Inference | `backend/app/inference.py` | the only code that talks to a model |
 | Storage | `backend/app/storage.py` | saving messages to Postgres |
 
+## Resume tailored to a job, approved by you (tag `S11`, Session 11)
+
+Session 11 opens the **Resume** section. Pick a job you saved; the graph tailors your resume to it in a
+bounded loop, then **pauses and waits for you**:
+
+1. `write_resume` rewrites the draft (offline: it appends the JD keywords still missing).
+2. `score_resume` measures **keyword coverage**: the share of the JD's skills the draft mentions. Plain
+   code, the same every time. It also runs a **fact check**: skills the draft claims that neither your
+   profile nor your original resume backs.
+3. The loop stops at **85% coverage or after 3 rounds**, whichever comes first.
+4. `review_resume` calls `interrupt()`. You see the draft, the score, what changed and any flags, and you
+   approve, edit or reject. **Flags block approval**: edit the claim out, or add the skill to your profile
+   only if you truly have it.
+5. Only `save_resume`, after you approve, writes to `approved_resumes`.
+
+The pause is kept by the Postgres checkpointer: close the tab, restart the app, and approve tomorrow.
+
+| Where | What |
+|---|---|
+| `backend/app/career/resume.py` | the five resume nodes, coverage, the fact check, the loop's exit |
+| `backend/app/career/graph.py` | `route_request` at START sends a resume request into the loop |
+| `backend/app/main.py` | `/api/resume/start`, `/api/resume/decide` (`Command(resume=...)`), `GET /api/resume` |
+| `backend/tests/test_resume_loop.py` | the loop stops at 3, nothing saved before approval, edits kept, flags block approval |
+
 ## Job matching with parallel fan-out (tag `S10`, Session 10)
 
 Session 10 matches your profile against **the job descriptions you found**. At

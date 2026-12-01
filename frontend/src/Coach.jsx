@@ -5,13 +5,15 @@ import { useEffect, useState } from "react";
 // Session 9: build a profile from a pasted resume or six questions.
 // Session 10: paste the job descriptions you found (saved, and embedded when you give a key),
 // then match your profile against them in parallel: ranked roles, skill gaps, three first steps.
+// Session 11: pick a saved JD, the graph tailors your resume in a bounded loop, then pauses
+// (interrupt) for you to approve, edit or reject. Unbacked claims block approval.
 // Your session is kept by the Postgres checkpointer: this tab remembers its id and picks it back up.
 // Your OpenRouter key stays in this tab's memory and is sent only with your requests.
 
 const SECTIONS = [
   { id: "profile", label: "Profile" },
   { id: "jobs", label: "Jobs & Roles" },
-  { id: "resume", label: "Resume", soon: "Session 11" },
+  { id: "resume", label: "Resume" },
   { id: "interview", label: "Interview", soon: "Session 12" },
   { id: "settings", label: "Settings" },
 ];
@@ -64,6 +66,11 @@ export default function Coach() {
   const [keyCheck, setKeyCheck] = useState(null);
   const [lastRun, setLastRun] = useState(null);
   const [health, setHealth] = useState(null);
+  const [resumeJobId, setResumeJobId] = useState("");
+  const [review, setReview] = useState(null);
+  const [resumeEdit, setResumeEdit] = useState("");
+  const [approved, setApproved] = useState({});
+  const [resumeMsg, setResumeMsg] = useState("");
 
   const chosenModel = custom.trim() || model;
   const needsKey = chosenModel !== "offline";
@@ -76,6 +83,20 @@ export default function Coach() {
     setRoles(data.target_roles || []);
     setPlan(data.training_plan || []);
     setNotes(data.errors || []);
+    if (data.usage) setLastRun({ ...data.usage, model: chosenModel });
+    if (data.approved_resumes) setApproved(data.approved_resumes);
+  }
+
+  function applyResume(data) {
+    setReview(data.review);
+    setResumeEdit(data.review ? data.review.draft : "");
+    setApproved(data.approved_resumes || {});
+    if (data.job) setResumeJobId(data.job.job_id);
+    setResumeMsg(
+      data.errors?.length ? data.errors.join(" ")
+        : data.status === "approved" ? "Approved and saved."
+        : data.status === "rejected" ? "Rejected: nothing was saved." : "",
+    );
     if (data.usage) setLastRun({ ...data.usage, model: chosenModel });
   }
 
@@ -96,6 +117,10 @@ export default function Coach() {
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((data) => { apply(data); if (data.question) setMode("chat"); })
         .catch(() => remember(null));
+      fetch(`/api/resume?thread_id=${encodeURIComponent(saved)}`)
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then(applyResume)
+        .catch(() => {});
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -127,6 +152,17 @@ export default function Coach() {
   async function matchAgain() {
     const data = await post("/api/coach/roles", { thread_id: threadId });
     if (data) apply(data);
+  }
+
+  async function startResume() {
+    setResumeMsg("");
+    const data = await post("/api/resume/start", { thread_id: threadId, job_id: resumeJobId });
+    if (data) applyResume(data);
+  }
+
+  async function decide(action, extra = {}) {
+    const data = await post("/api/resume/decide", { thread_id: threadId, action, ...extra });
+    if (data) applyResume(data);
   }
 
   async function saveJd() {
@@ -172,6 +208,8 @@ export default function Coach() {
     setRoles([]);
     setPlan([]);
     setNotes([]);
+    setReview(null);
+    setApproved({});
     setError("");
   }
 
@@ -292,6 +330,72 @@ export default function Coach() {
                 <ol>
                   {plan.map((p) => <li key={p.skill}><strong>{p.skill}</strong>: {p.first_step} <small>({p.why})</small></li>)}
                 </ol>
+              </>
+            )}
+          </section>
+        )}
+
+        {section === "resume" && (
+          <section>
+            <h1>Resume</h1>
+            <p className="intro">Pick a job you saved. Your resume is tailored to it, scored, and revised at most three times, then it waits for you. Nothing is saved until you approve.</p>
+            {!profile ? (
+              <p>Build your profile first.</p>
+            ) : (
+              <>
+                <select className="coach-input" value={resumeJobId} onChange={(e) => setResumeJobId(e.target.value)}>
+                  <option value="">Choose a job…</option>
+                  {[...roles, ...savedJobs.filter((j) => !roles.some((r) => r.job_id === j.job_id))].map((j) => (
+                    <option key={j.job_id} value={j.job_id}>{j.title}{j.company ? `, ${j.company}` : ""}{approved[j.job_id] ? " ✓" : ""}</option>
+                  ))}
+                </select>
+                <button disabled={busy || !resumeJobId} onClick={startResume}>{review ? "Start again for this job" : "Tailor my resume"}</button>
+              </>
+            )}
+            {resumeMsg && <p role="status" className="coach-note">{resumeMsg}</p>}
+            {review && (
+              <div className="coach-card">
+                <h2>Waiting for you · {review.job.title}</h2>
+                <p>
+                  Keyword coverage: <strong>{review.coverage}%</strong> (goal 85%) after {review.rounds.length} round{review.rounds.length === 1 ? "" : "s"}
+                  {review.missing.length > 0 && <><br /><small>Still missing: {review.missing.join(", ")}</small></>}
+                </p>
+                <ol className="coach-rounds">
+                  {review.rounds.map((r) => <li key={r.round}>Round {r.round}: {r.coverage}%{r.flags ? `, ${r.flags} flag${r.flags === 1 ? "" : "s"}` : ""}</li>)}
+                </ol>
+                {review.fact_flags.length > 0 && (
+                  <div className="coach-flags" role="alert">
+                    <strong>Not backed by your profile: approval is blocked.</strong>
+                    <ul>{review.fact_flags.map((f) => <li key={f}>{f}</li>)}</ul>
+                    <small>Edit these out below, or add the skill to your profile only if you truly have it.</small>
+                  </div>
+                )}
+                <h2>What changed</h2>
+                <pre className="coach-diff">
+                  {review.draft.split("\n").map((line, i) => (
+                    <span key={i} className={review.original.split("\n").includes(line) ? "" : "is-added"}>{line || " "}{"\n"}</span>
+                  ))}
+                </pre>
+                <h2>Edit before you approve</h2>
+                <textarea rows={10} value={resumeEdit} onChange={(e) => setResumeEdit(e.target.value)} />
+                <p className="coach-actions">
+                  <button disabled={busy || review.fact_flags.length > 0 || resumeEdit !== review.draft} onClick={() => decide("approve")}>Approve</button>
+                  <button disabled={busy || resumeEdit === review.draft} onClick={() => decide("edit", { text: resumeEdit, approve: true })}>Save my edit and approve</button>
+                  <button className="coach-quiet" disabled={busy || resumeEdit === review.draft} onClick={() => decide("edit", { text: resumeEdit })}>Check my edit</button>
+                  <button className="coach-quiet" disabled={busy} onClick={() => decide("reject")}>Reject</button>
+                </p>
+              </div>
+            )}
+            {Object.keys(approved).length > 0 && (
+              <>
+                <h2>Approved resumes</h2>
+                {Object.values(approved).map((a) => (
+                  <details key={a.job_id} className="coach-card">
+                    <summary><strong>{a.title}</strong>{a.company ? `, ${a.company}` : ""} · {a.coverage}% · {a.approved_at.slice(0, 10)}</summary>
+                    <pre className="coach-diff">{a.text}</pre>
+                    <button className="coach-quiet" onClick={() => navigator.clipboard?.writeText(a.text)}>Copy</button>
+                  </details>
+                ))}
               </>
             )}
           </section>
