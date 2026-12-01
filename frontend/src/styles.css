@@ -21,3 +21,44 @@ h2 { font-family: "Newsreader", Georgia, serif; font-weight: 400; font-size: 1.1
 textarea { width: 100%; font: inherit; padding: 0.8rem; border: 1px solid var(--rule); background: #fff; }
 button { margin-top: 0.6rem; padding: 0.5rem 1.1rem; font: inherit; background: var(--ink); color: #fff; border: 0; cursor: pointer; }
 @media (max-width: 560px) { .skill { grid-template-columns: 1fr; gap: 0.2rem; } }
+
+/* Career Companion (/coach): a left panel of sections, then the open section. */
+.coach { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; }
+.coach-nav { border-right: 1px solid var(--rule); padding: 2rem 1.2rem; position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; gap: 0.4rem; }
+.coach-home { color: var(--muted); text-decoration: none; font-size: 0.9rem; }
+.coach-brand { font-family: "Newsreader", Georgia, serif; font-size: 1.35rem; font-weight: 600; margin: 1.2rem 0 1rem; }
+.coach-nav nav { display: flex; flex-direction: column; gap: 0.2rem; }
+.coach-tab { margin: 0; text-align: left; background: transparent; color: var(--ink); padding: 0.55rem 0.8rem; border-left: 3px solid transparent; display: flex; justify-content: space-between; align-items: baseline; }
+.coach-tab:hover:not(:disabled) { background: #fff; }
+.coach-tab.is-active { border-left-color: var(--accent); background: #fff; font-weight: 500; }
+.coach-tab:disabled { color: var(--muted); opacity: 0.6; cursor: not-allowed; }
+.coach-tab small { font-size: 0.72rem; }
+.coach-meta { margin-top: auto; font-size: 0.8rem; color: var(--muted); word-break: break-all; }
+.coach-main { padding: 2rem 2.5rem 6rem; max-width: 52rem; }
+.coach-main h1 { margin-top: 1rem; }
+.coach-main h2 { margin-top: 2.5rem; }
+.coach-card { margin-top: 2rem; padding: 1.2rem 1.4rem; background: #fff; border: 1px solid var(--rule); }
+.coach-card h2 { margin-top: 0; }
+.coach-card p { margin: 0.3rem 0; }
+.coach-input, .coach-main select { width: 100%; font: inherit; padding: 0.6rem; border: 1px solid var(--rule); background: #fff; margin-top: 0.4rem; }
+.coach-field { border: 1px solid var(--rule); padding: 0.8rem 1rem 1rem; margin: 1.4rem 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.coach-field legend { color: var(--muted); font-size: 0.9rem; padding: 0 0.3rem; }
+.coach-list { list-style: none; padding: 0; margin: 0; }
+.coach-list li { display: flex; justify-content: space-between; gap: 1rem; align-items: center; border-top: 1px solid var(--rule); padding: 0.6rem 0; }
+.coach-quiet { background: transparent; color: var(--accent); border: 1px solid var(--rule); margin: 0; }
+.coach-table { overflow-x: auto; }
+.coach-table table { border-collapse: collapse; width: 100%; }
+.coach-table th, .coach-table td { text-align: left; padding: 0.5rem 0.6rem; border-top: 1px solid var(--rule); vertical-align: top; }
+.coach-privacy { background: #fff; border-left: 3px solid var(--accent); padding: 0.8rem 1rem; }
+.coach-note { color: var(--muted); font-size: 0.95rem; }
+.coach-busy { color: var(--muted); }
+.coach-error { color: #a33; }
+.coach-ok { color: #276738; }
+@media (max-width: 720px) {
+  .coach { grid-template-columns: 1fr; }
+  .coach-nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--rule); padding: 1rem; }
+  .coach-nav nav { flex-direction: row; flex-wrap: wrap; }
+  .coach-brand { margin: 0.4rem 0; }
+  .coach-meta { margin-top: 0.4rem; }
+  .coach-main { padding: 1.2rem 1rem 4rem; }
+}
