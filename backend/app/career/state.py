@@ -1,0 +1,74 @@
+"""The master State contract for the Career Companion graph (Sessions 9 to 12).
+
+This file is the spec you hand your coding agent. Every session adds nodes that read and
+write these keys; no session renames one. Two rules hold for every key:
+
+1. Everything in State is saved by the checkpointer, so it must be JSON-serializable data.
+   Never put a client, a function, or an API key in State. Secrets travel in the runtime
+   context (graph.invoke(..., context=CoachContext(...))), which is never checkpointed.
+   Not in config["configurable"] either: LangGraph copies that into checkpoint metadata.
+2. A key that more than one node appends to needs a reducer (Annotated[..., operator.add]).
+   Without one, the last writer silently wins.
+"""
+import operator
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+from typing_extensions import NotRequired, TypedDict
+
+
+# ---------- Pydantic models: the validated data the graph produces ----------
+
+class Skill(BaseModel):
+    name: str
+    level: Literal["beginner", "intermediate", "advanced"] = "intermediate"
+
+
+class UserProfile(BaseModel):
+    """The output of Session 9. Both intake paths must produce an identical one."""
+
+    name: str
+    current_role: str = ""
+    years_experience: int = Field(default=0, ge=0, le=60)
+    skills: list[Skill] = Field(default_factory=list)
+    interests: list[str] = Field(default_factory=list)
+    target_role: str = ""
+
+    def normalized(self) -> "UserProfile":
+        """Sort and dedupe lists so two paths can be compared field by field."""
+        seen: dict[str, Skill] = {}
+        for s in self.skills:
+            seen.setdefault(s.name.strip().lower(), Skill(name=s.name.strip().lower(), level=s.level))
+        return self.model_copy(
+            update={
+                "skills": sorted(seen.values(), key=lambda s: s.name),
+                "interests": sorted({i.strip().lower() for i in self.interests if i.strip()}),
+            }
+        )
+
+
+class TargetRole(BaseModel):  # Session 10
+    title: str
+    match_score: float = Field(ge=0, le=1)
+    missing_skills: list[str] = Field(default_factory=list)
+
+
+# ---------- The graph State ----------
+
+class CareerState(TypedDict):
+    # Session 9: intake
+    resume_text: NotRequired[str]                              # set => resume path
+    intake_answers: Annotated[list[str], operator.add]         # conversation path, appended one per turn
+    pending_question: NotRequired[str]                         # what the UI shows next
+    intake_path: NotRequired[Literal["resume", "conversation"]]
+    profile: NotRequired[dict]                                 # UserProfile.model_dump(), validated
+    errors: Annotated[list[str], operator.add]                 # any node may append
+
+    # Session 10: job match and skill gap (filled by later tags)
+    target_roles: NotRequired[list[dict]]                      # list of TargetRole.model_dump()
+    # Session 11: resume optimizer
+    resume_draft: NotRequired[str]
+    ats_score: NotRequired[float]
+    revision_count: NotRequired[int]
+    # Session 12: interview and career memory
+    interview_scorecard: NotRequired[dict]
