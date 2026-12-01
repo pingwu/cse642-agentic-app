@@ -3,10 +3,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI  # noqa: E402
+import uuid  # noqa: E402
+
+import httpx  # noqa: E402
+from fastapi import FastAPI, HTTPException  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
 from sse_starlette.sse import EventSourceResponse  # noqa: E402
 
 from . import state, storage  # noqa: E402
+from .career.graph import compile_with_memory  # noqa: E402
+from .career.llm import CoachContext, load_models, verify_api_key  # noqa: E402
 from .inference import llm_mode, stream_answer  # noqa: E402
 
 app = FastAPI(title="CSE 642 skeleton")
@@ -32,3 +38,63 @@ async def chat(session_id: str, prompt: str):
         yield {"event": "done", "data": ""}
 
     return EventSourceResponse(events())
+
+
+# ---------- Session 9: Career Companion intake (LangGraph) ----------
+
+coach_graph = compile_with_memory()  # in-memory checkpointer: restarts forget threads (Session 12 makes it durable)
+
+
+class CoachTurn(BaseModel):
+    thread_id: str | None = None
+    model: str = "offline"
+    api_key: str = ""  # used for this request only: goes into runtime context, never into State
+    resume_text: str = ""
+    answer: str | None = None
+
+
+class ApiKeyCheck(BaseModel):
+    api_key: str
+
+
+@app.get("/api/models")
+def models() -> dict:
+    return load_models()
+
+
+@app.post("/api/coach/test-key")
+def test_coach_api_key(check: ApiKeyCheck) -> dict:
+    try:
+        verify_api_key(check.api_key)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(502, f"OpenRouter could not verify this key (HTTP {e.response.status_code}).") from None
+    except httpx.RequestError:
+        raise HTTPException(502, "Could not reach OpenRouter to verify this key.") from None
+    return {"ok": True}
+
+
+@app.post("/api/coach")
+def coach(turn: CoachTurn) -> dict:
+    thread_id = turn.thread_id or str(uuid.uuid4())
+    update: dict = {"intake_answers": [turn.answer] if turn.answer is not None else []}
+    if turn.resume_text.strip():
+        update["resume_text"] = turn.resume_text
+    try:
+        out = coach_graph.invoke(
+            update,
+            {"configurable": {"thread_id": thread_id}},
+            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key),
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:  # model or network failure: report it without echoing the request
+        raise HTTPException(502, f"The model call failed: {type(e).__name__}") from None
+    return {
+        "thread_id": thread_id,
+        "question": out.get("pending_question", ""),
+        "path": out.get("intake_path"),
+        "profile": out.get("profile"),
+        "errors": out.get("errors", []),
+    }

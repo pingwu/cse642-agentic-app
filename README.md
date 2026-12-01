@@ -17,6 +17,39 @@ The backend keeps three jobs in three files, so you can swap any one without tou
 | Inference | `backend/app/inference.py` | the only code that talks to a model |
 | Storage | `backend/app/storage.py` | saving messages to Postgres |
 
+## Career Companion with LangGraph (tag `S09`, Session 9)
+
+Session 9 adds a LangGraph app at http://localhost:5173/coach. Paste a resume **or** answer six
+questions; both paths end in the same validated `UserProfile`.
+
+```bash
+git clone --branch S09 https://github.com/pingwu/cse642-agentic-app.git
+cd cse642-agentic-app
+git switch -c my-app
+docker compose up --build
+```
+
+Pick a model and type your OpenRouter key in the page. No key? Pick **Offline demo**: it reads
+`Label: value` lines (try `backend/tests/fixtures/resume.md`) and costs nothing.
+
+| Where | What |
+|---|---|
+| `backend/app/career/state.py` | the State contract every later session builds on |
+| `backend/app/career/graph.py` | nodes, the router, and the wiring |
+| `backend/app/career/llm.py` | the only model call; reads model and key from the runtime context |
+| `backend/config/models.yaml` | **change models here** (free, cheap default, mid, high end) |
+| `backend/tests/test_intake.py` | both paths match; the key never reaches a checkpoint |
+
+Run the tests (no key, no Docker): `cd backend && uv run pytest`.
+Open the graph in LangGraph Studio: `uvx --from "langgraph-cli[inmem]" langgraph dev` from the repo root
+(uses `langgraph.json`).
+
+Your key is sent with each request and used only inside that request. It goes in the graph's
+runtime context, never in State and never in `config["configurable"]`, because LangGraph saves
+`configurable` into its checkpoints. A test proves both halves of that sentence.
+
+Improve it and open a pull request (see `AGENTS.md`): merged changes ship in the next session's tag.
+
 ## Run it with Docker (Build Checkpoint 2 starting point)
 
 Needs Docker Desktop (running) and Git. Nothing else to install: Python 3.12, Node 22 and Postgres with pgvector run in containers.
