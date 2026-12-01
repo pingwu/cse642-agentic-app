@@ -38,13 +38,23 @@ git clone --branch S10 https://github.com/pingwu/cse642-agentic-app.git
 | `supabase/migrations/20261205000000_job_postings.sql` | one row per owner and JD, with a `vector(1536)` embedding |
 | `data/jobs/` | eight fictional demo postings, used only until you save your own |
 | `backend/tests/test_saved_jobs.py` | save then retrieve, owners kept apart, no vector or key in State |
+| `backend/tests/test_session_durability.py` | cost per run, picking a session back up, and (with `TEST_DATABASE_URL`) a profile that survives a restart |
+
+The page has a left panel: **Profile**, **Jobs & Roles** and **Settings** (Resume and Interview open
+in Sessions 11 and 12). Settings shows what your last run cost (tokens × the model's price, as
+OpenRouter reports it) and where your text goes: to the model you pick, or nowhere with **Offline demo**.
+
+Your session is saved by LangGraph's **Postgres checkpointer**, so your profile and roles are still
+there after a restart; the page remembers which session is yours. Without a database (plain
+`uvicorn`, or the tests) it falls back to memory and says so in the left panel.
 
 **Word match** needs no key. **Meaning match** (pgvector) needs your key, both when you save a JD
 and when you search. A JD saved without a key stays word-match only; save it again with your key
 to embed it. Copy and paste JDs yourself: do not scrape job sites.
 
-The database keeps your JDs between restarts. A database created before Session 10 needs the new
-table: run `docker compose down -v` once (this also clears your saved chat messages).
+The database keeps your JDs and your session between restarts (the graph's checkpointer is in
+Postgres too). A database created before Session 10 gets the new table the first time you save a
+JD: nothing to reset.
 
 ## Career Companion with LangGraph (tag `S09`, Session 9)
 

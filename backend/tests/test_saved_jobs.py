@@ -28,7 +28,7 @@ Experience with a CRM and quota attainment.
 FAKE_KEY = "sk-or-v1-FAKE-KEY-FOR-TESTS"
 
 
-def fake_embed(texts, api_key):
+def fake_embed(texts, api_key, ctx=None):
     """Deterministic stand-in vectors: texts that share words get similar vectors."""
     assert api_key == FAKE_KEY
     out = []

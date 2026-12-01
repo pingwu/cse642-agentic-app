@@ -94,3 +94,14 @@ def test_meaning_match_needs_a_key():
 
     with pytest.raises(ValueError, match="key"):
         search({"skills": [], "target_role": "x"}, CoachContext(retriever="pgvector"))
+
+
+def test_rank_ignores_results_from_an_earlier_run():
+    """operator.add keeps old branches' results on the thread; ranking must use this run's candidates only."""
+    state = {
+        "role_candidates": [{"job_id": "new"}],
+        "gap_results": [{"job_id": "old", "match_score": 0.9}, {"job_id": "new", "match_score": 0.2}],
+    }
+    from app.career.graph import rank_roles
+
+    assert [r["job_id"] for r in rank_roles(state)["target_roles"]] == ["new"]

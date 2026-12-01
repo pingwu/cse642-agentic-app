@@ -10,7 +10,8 @@ from pathlib import Path
 
 import httpx
 import yaml
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
@@ -31,10 +32,12 @@ class CoachContext:
     retriever: str = "lexical"  # Session 10: "lexical" (offline) or "pgvector" (embeddings in Postgres)
     top_k: int = 5              # how many postings retrieve_roles hands to the fan-out
     owner: str = "me"           # whose saved job descriptions to search (Session 12 adds real sign-in)
+    # Filled while the request runs: one entry per model or embedding call. Context is never saved.
+    usage: list[dict] = field(default_factory=list, compare=False)
 
     def __repr__(self) -> str:  # never print a key into a log or a trace
         key = "***" if self.openrouter_api_key else ""
-        return f"CoachContext(model={self.model!r}, openrouter_api_key={key!r}, retriever={self.retriever!r}, top_k={self.top_k}, owner={self.owner!r})"
+        return f"CoachContext(model={self.model!r}, openrouter_api_key={key!r}, retriever={self.retriever!r}, top_k={self.top_k}, owner={self.owner!r}, calls={len(self.usage)})"
 
 
 def settings(ctx: CoachContext | None) -> tuple[str, str]:
@@ -73,12 +76,60 @@ def complete_json(system: str, user: str, ctx: CoachContext | None) -> dict:
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "response_format": {"type": "json_object"},
         "temperature": 0,
+        "usage": {"include": True},  # ask OpenRouter for tokens and cost in the reply
     }
     r = httpx.post(OPENROUTER_URL, json=payload, headers={"Authorization": f"Bearer {key}"}, timeout=90)
     r.raise_for_status()
-    text = r.json()["choices"][0]["message"]["content"]
+    body = r.json()
+    record_usage(ctx, model, body.get("usage") or {})
+    text = body["choices"][0]["message"]["content"]
     match = re.search(r"\{.*\}", text, re.S)  # some models wrap JSON in prose or fences
     return json.loads(match.group(0) if match else text)
+
+
+# ---------- cost: tokens x price, per request ----------
+
+MODELS_URL = "https://openrouter.ai/api/v1/models"
+
+
+@lru_cache(maxsize=1)
+def _prices() -> dict[str, tuple[float, float]]:
+    """(input, output) dollars per token for every OpenRouter model. Public list, no key needed."""
+    try:
+        data = httpx.get(MODELS_URL, timeout=10).json()["data"]
+    except Exception:  # no network: cost shows as tokens only
+        return {}
+    out = {}
+    for m in data:
+        p = m.get("pricing") or {}
+        try:
+            out[m["id"]] = (float(p.get("prompt") or 0), float(p.get("completion") or 0))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def record_usage(ctx: CoachContext | None, model: str, usage: dict) -> None:
+    """Add one call to the request's meter. Prefer OpenRouter's own cost; else tokens x listed price."""
+    if ctx is None:
+        return
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    cost = usage.get("cost")
+    if cost is None:
+        price_in, price_out = _prices().get(model, (0.0, 0.0))
+        cost = prompt * price_in + completion * price_out
+    ctx.usage.append({"model": model, "prompt_tokens": prompt, "completion_tokens": completion, "cost_usd": float(cost)})
+
+
+def usage_summary(ctx: CoachContext) -> dict:
+    """One line for the Settings panel: what this run cost."""
+    return {
+        "calls": len(ctx.usage),
+        "tokens": sum(u["prompt_tokens"] + u["completion_tokens"] for u in ctx.usage),
+        "cost_usd": round(sum(u["cost_usd"] for u in ctx.usage), 6),
+        "models": sorted({u["model"] for u in ctx.usage}),
+    }
 
 
 # ---------- offline model: deterministic, for learning and for tests ----------

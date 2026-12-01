@@ -146,10 +146,13 @@ def score_gap(task: GapTask) -> dict:
 
 
 def rank_roles(state: CareerState) -> dict:
-    """The reduce step. gap_results keeps growing on a thread, so dedupe by job before ranking."""
+    """The reduce step. gap_results keeps growing on a thread (operator.add never forgets), so rank
+    only this run's candidates, and keep the latest score for each."""
+    current = {j["job_id"] for j in state.get("role_candidates", [])}
     best: dict[str, dict] = {}
     for r in state.get("gap_results", []):
-        best[r["job_id"]] = r  # the latest run wins
+        if r["job_id"] in current:
+            best[r["job_id"]] = r  # the latest run wins
     ranked = sorted(best.values(), key=lambda r: (-r["match_score"], r["job_id"]))
     return {"target_roles": ranked[:TOP_ROLES]}
 
@@ -211,6 +214,19 @@ def build_graph() -> StateGraph:
 
 # LangGraph Studio (langgraph.json) loads this one; Studio brings its own checkpointer.
 graph = build_graph().compile()
+
+
+def postgres_checkpointer(url: str):
+    """A checkpointer that keeps every thread in Postgres, so a profile survives restarts.
+    setup() creates LangGraph's checkpoint tables the first time; it is safe to call again."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    pool = ConnectionPool(url, open=True, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
+    saver = PostgresSaver(pool)
+    saver.setup()
+    return saver
 
 
 def compile_with_memory(checkpointer=None):

@@ -27,11 +27,13 @@ from pathlib import Path
 
 import httpx
 
-from .llm import OFFLINE, CoachContext, complete_json
+from .llm import OFFLINE, CoachContext, complete_json, record_usage
 
 # In Docker, docker-compose.yml mounts ./data at /data and sets JOBS_DIR.
 JOBS_DIR = Path(os.getenv("JOBS_DIR") or Path(__file__).resolve().parents[3] / "data" / "jobs")
 EMBEDDINGS_URL = "https://openrouter.ai/api/v1/embeddings"
+# The same SQL as supabase/migrations (safe to run again): an older database gets the table on first use.
+MIGRATION = Path(__file__).resolve().parent / "job_postings.sql"
 EMBEDDING_MODEL = "openai/text-embedding-3-small"  # pinned: stored vectors and queries must match
 EMBEDDING_DIM = 1536
 MAX_JD_CHARS = 20_000
@@ -129,7 +131,7 @@ def job_id_for(text: str) -> str:
 
 # ---------- embeddings ----------
 
-def embed(texts: list[str], api_key: str) -> list[list[float]]:
+def embed(texts: list[str], api_key: str, ctx: CoachContext | None = None) -> list[list[float]]:
     r = httpx.post(
         EMBEDDINGS_URL,
         headers={"Authorization": f"Bearer {api_key}"},
@@ -137,7 +139,9 @@ def embed(texts: list[str], api_key: str) -> list[list[float]]:
         timeout=60,
     )
     r.raise_for_status()
-    return [d["embedding"] for d in sorted(r.json()["data"], key=lambda d: d["index"])]
+    body = r.json()
+    record_usage(ctx, EMBEDDING_MODEL, body.get("usage") or {})
+    return [d["embedding"] for d in sorted(body["data"], key=lambda d: d["index"])]
 
 
 def _cos(a: list[float], b: list[float]) -> float:
@@ -183,11 +187,17 @@ class PostgresStore:
 
     def __init__(self, url: str) -> None:
         self.url = url
+        self.ready = False
 
     def _conn(self):
         import psycopg
 
-        return psycopg.connect(self.url, connect_timeout=3)
+        conn = psycopg.connect(self.url, connect_timeout=3)
+        if not self.ready:  # a database created before Session 10 has no job_postings yet: add it
+            conn.execute(MIGRATION.read_text(encoding="utf-8"))
+            conn.commit()
+            self.ready = True
+        return conn
 
     def upsert(self, owner: str, job: dict, embedding: list[float] | None) -> None:
         vec = "[" + ",".join(f"{x:.6f}" for x in embedding) + "]" if embedding else None
@@ -264,7 +274,7 @@ def save_job(text: str, ctx: CoachContext) -> dict:
     job = {"job_id": job_id_for(text), "text": text, "source": "saved", **read_jd(text, ctx)}
     vector = None
     if ctx.openrouter_api_key:
-        [vector] = embed([text], ctx.openrouter_api_key)
+        [vector] = embed([text], ctx.openrouter_api_key, ctx)
         if len(vector) != EMBEDDING_DIM:
             raise ValueError("The embedding model returned the wrong size; check EMBEDDING_MODEL.")
     store().upsert(ctx.owner, job, vector)
@@ -306,7 +316,7 @@ def search(profile: dict, ctx: CoachContext | None) -> tuple[list[dict], list[st
         if not ctx.openrouter_api_key:
             raise ValueError("Meaning match needs your OpenRouter key to embed your profile.")
         if any(j["embedded"] for j in saved):
-            [vec] = embed([query], ctx.openrouter_api_key)
+            [vec] = embed([query], ctx.openrouter_api_key, ctx)
             return store().nearest(owner, vec, ctx.top_k), []
         note = "No saved job description has an embedding yet, so word match was used. Save one with your key."
         return lexical_search(query, ctx.top_k, saved or None), [note]

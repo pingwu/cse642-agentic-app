@@ -11,9 +11,12 @@ from pydantic import BaseModel  # noqa: E402
 from sse_starlette.sse import EventSourceResponse  # noqa: E402
 
 from . import state, storage  # noqa: E402
-from .career.graph import compile_with_memory  # noqa: E402
+import logging  # noqa: E402
+import os  # noqa: E402
+
+from .career.graph import compile_with_memory, postgres_checkpointer  # noqa: E402
 from .career import jobs as job_store  # noqa: E402
-from .career.llm import CoachContext, load_models, verify_api_key  # noqa: E402
+from .career.llm import CoachContext, load_models, usage_summary, verify_api_key  # noqa: E402
 from .inference import llm_mode, stream_answer  # noqa: E402
 
 app = FastAPI(title="CSE 642 skeleton")
@@ -21,7 +24,7 @@ app = FastAPI(title="CSE 642 skeleton")
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "db": storage.db_ok(), "llm": llm_mode()}
+    return {"ok": True, "db": storage.db_ok(), "llm": llm_mode(), "checkpointer": CHECKPOINTER}
 
 
 @app.get("/api/chat")
@@ -43,7 +46,19 @@ async def chat(session_id: str, prompt: str):
 
 # ---------- Session 9: Career Companion intake (LangGraph) ----------
 
-coach_graph = compile_with_memory()  # in-memory checkpointer: restarts forget threads (Session 12 makes it durable)
+def _checkpointer():
+    """Postgres when the database is there (docker compose), so threads survive restarts; memory otherwise."""
+    url = os.getenv("DATABASE_URL")
+    if url:
+        try:
+            return postgres_checkpointer(url), "postgres"
+        except Exception as e:  # database not up yet: keep working, but say so
+            logging.getLogger("uvicorn.error").warning("[coach] Postgres checkpointer unavailable (%s): using memory", type(e).__name__)
+    return None, "memory"
+
+
+_saver, CHECKPOINTER = _checkpointer()
+coach_graph = compile_with_memory(_saver)
 
 
 class CoachTurn(BaseModel):
@@ -78,31 +93,80 @@ def test_coach_api_key(check: ApiKeyCheck) -> dict:
     return {"ok": True}
 
 
+def _context(turn: "CoachTurn") -> CoachContext:
+    return CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever, owner=turn.owner)
+
+
+def _seen_errors(cfg: dict) -> int:
+    """errors has an operator.add reducer, so it keeps every note a thread ever had. Count them
+    before a run, so the reply shows only the notes from THIS run."""
+    return len((coach_graph.get_state(cfg).values or {}).get("errors", []))
+
+
+def _reply(thread_id: str, values: dict, ctx: CoachContext | None = None, seen: int | None = None) -> dict:
+    errors = values.get("errors", [])
+    return {
+        "thread_id": thread_id,
+        "question": values.get("pending_question", ""),
+        "path": values.get("intake_path"),
+        "profile": values.get("profile"),
+        "errors": errors[seen:] if seen is not None else [],
+        "target_roles": values.get("target_roles", []),
+        "training_plan": values.get("training_plan", []),
+        "usage": usage_summary(ctx) if ctx else None,
+    }
+
+
+def _run(fn, ctx: CoachContext):
+    try:
+        return fn()
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:  # model or network failure: report it without echoing the request
+        raise HTTPException(502, f"The model call failed: {type(e).__name__}") from None
+
+
 @app.post("/api/coach")
 def coach(turn: CoachTurn) -> dict:
     thread_id = turn.thread_id or str(uuid.uuid4())
     update: dict = {"intake_answers": [turn.answer] if turn.answer is not None else []}
     if turn.resume_text.strip():
         update["resume_text"] = turn.resume_text
-    try:
-        out = coach_graph.invoke(
-            update,
-            {"configurable": {"thread_id": thread_id}},
-            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever, owner=turn.owner),
-        )
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
-    except Exception as e:  # model or network failure: report it without echoing the request
-        raise HTTPException(502, f"The model call failed: {type(e).__name__}") from None
-    return {
-        "thread_id": thread_id,
-        "question": out.get("pending_question", ""),
-        "path": out.get("intake_path"),
-        "profile": out.get("profile"),
-        "errors": out.get("errors", []),
-        "target_roles": out.get("target_roles", []),
-        "training_plan": out.get("training_plan", []),
-    }
+    ctx = _context(turn)
+    cfg = {"configurable": {"thread_id": thread_id}}
+    seen = _seen_errors(cfg)
+    out = _run(lambda: coach_graph.invoke(update, cfg, context=ctx), ctx)
+    return _reply(thread_id, out, ctx, seen)
+
+
+@app.get("/api/coach/state")
+def coach_state(thread_id: str) -> dict:
+    """What the checkpointer saved for this thread: how the page picks up where you left off."""
+    snapshot = coach_graph.get_state({"configurable": {"thread_id": thread_id}})
+    if not snapshot.values:
+        raise HTTPException(404, "No saved session with that id.")
+    return _reply(thread_id, snapshot.values)
+
+
+@app.post("/api/coach/roles")
+def coach_roles(turn: CoachTurn) -> dict:
+    """Match again after saving more JDs, without reading the resume again.
+    update_state(..., as_node="validate_profile") makes the graph continue as if the profile had
+    just been validated: route_after_profile, retrieve_roles, the fan-out, and on to the end."""
+    if not turn.thread_id:
+        raise HTTPException(400, "Build your profile first.")
+    cfg = {"configurable": {"thread_id": turn.thread_id}}
+    if not (coach_graph.get_state(cfg).values or {}).get("profile"):
+        raise HTTPException(400, "Build your profile first.")
+    ctx = _context(turn)
+    seen = _seen_errors(cfg)
+
+    def rerun():
+        coach_graph.update_state(cfg, {}, as_node="validate_profile")
+        return coach_graph.invoke(None, cfg, context=ctx)
+
+    out = _run(rerun, ctx)
+    return _reply(turn.thread_id, out, ctx, seen)
 
 
 # ---------- Session 10: the job descriptions you paste ----------
@@ -119,7 +183,7 @@ class JobPaste(BaseModel):
 def save_job(paste: JobPaste) -> dict:
     ctx = CoachContext(model=paste.model, openrouter_api_key=paste.api_key, owner=paste.owner)
     try:
-        return job_store.save_job(paste.text, ctx)
+        return job_store.save_job(paste.text, ctx) | {"usage": usage_summary(ctx)}
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     except Exception as e:  # model, embedding or database failure: no request details in the message
