@@ -19,9 +19,12 @@ The backend keeps three jobs in three files, so you can swap any one without tou
 
 ## Job matching with parallel fan-out (tag `S10`, Session 10)
 
-Session 10 continues the graph after your profile: it finds the job postings closest to you, scores
-every one **in parallel**, and ranks them. The page at http://localhost:5173/coach now shows the roles
-that fit you, the skills you have and the ones to learn, and three first steps.
+Session 10 matches your profile against **the job descriptions you found**. At
+http://localhost:5173/coach, paste each job description (JD) and press **Save this job**: it is read
+(title, company, skills), embedded when you gave your OpenRouter key, and stored in Postgres
+(`job_postings`, pgvector). The graph then finds your closest saved JDs, scores every one **in
+parallel**, and ranks them: the roles that fit you, the skills you have, the ones to learn, and
+three first steps.
 
 ```bash
 git clone --branch S10 https://github.com/pingwu/cse642-agentic-app.git
@@ -29,19 +32,19 @@ git clone --branch S10 https://github.com/pingwu/cse642-agentic-app.git
 
 | Where | What |
 |---|---|
-| `backend/app/career/graph.py` | `retrieve_roles`, then `fan_out_gaps` sends one `score_gap` per posting (`Send`), then `rank_roles` |
+| `backend/app/career/jobs.py` | saving a pasted JD, the job store (Postgres in Docker, memory in tests) and the two retrievers |
+| `backend/app/career/graph.py` | `retrieve_roles`, then `fan_out_gaps` sends one `score_gap` per JD (`Send`), then `rank_roles` |
 | `backend/app/career/state.py` | `gap_results` has an `operator.add` reducer: parallel branches append, none overwrites |
-| `backend/app/career/jobs.py` | the two retrievers: word match (offline) and pgvector (embeddings) |
-| `data/jobs/` | eight fictional postings; add your own in the same shape |
-| `backend/tests/test_job_match.py` | branches run in one superstep, the reducer keeps all of them, the ranking is stable |
+| `supabase/migrations/20261205000000_job_postings.sql` | one row per owner and JD, with a `vector(1536)` embedding |
+| `data/jobs/` | eight fictional demo postings, used only until you save your own |
+| `backend/tests/test_saved_jobs.py` | save then retrieve, owners kept apart, no vector or key in State |
 
-**Meaning match (pgvector).** Start the app with `docker compose up`, then embed the postings once:
+**Word match** needs no key. **Meaning match** (pgvector) needs your key, both when you save a JD
+and when you search. A JD saved without a key stays word-match only; save it again with your key
+to embed it. Copy and paste JDs yourself: do not scrape job sites.
 
-```bash
-OPENROUTER_API_KEY=sk-or-... uv run scripts/load_jobs.py
-```
-
-and choose "Meaning match" in the page. Without a key, "Word match" works offline.
+The database keeps your JDs between restarts. A database created before Session 10 needs the new
+table: run `docker compose down -v` once (this also clears your saved chat messages).
 
 ## Career Companion with LangGraph (tag `S09`, Session 9)
 

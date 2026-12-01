@@ -12,6 +12,7 @@ from sse_starlette.sse import EventSourceResponse  # noqa: E402
 
 from . import state, storage  # noqa: E402
 from .career.graph import compile_with_memory  # noqa: E402
+from .career import jobs as job_store  # noqa: E402
 from .career.llm import CoachContext, load_models, verify_api_key  # noqa: E402
 from .inference import llm_mode, stream_answer  # noqa: E402
 
@@ -51,7 +52,8 @@ class CoachTurn(BaseModel):
     api_key: str = ""  # used for this request only: goes into runtime context, never into State
     resume_text: str = ""
     answer: str | None = None
-    retriever: str = "lexical"  # Session 10: "lexical" (offline) or "pgvector" (run scripts/load_jobs.py first)
+    retriever: str = "lexical"  # Session 10: "lexical" (offline) or "pgvector" (needs saved JDs with embeddings)
+    owner: str = "me"           # whose saved job descriptions to search
 
 
 class ApiKeyCheck(BaseModel):
@@ -86,7 +88,7 @@ def coach(turn: CoachTurn) -> dict:
         out = coach_graph.invoke(
             update,
             {"configurable": {"thread_id": thread_id}},
-            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever),
+            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever, owner=turn.owner),
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
@@ -101,3 +103,37 @@ def coach(turn: CoachTurn) -> dict:
         "target_roles": out.get("target_roles", []),
         "training_plan": out.get("training_plan", []),
     }
+
+
+# ---------- Session 10: the job descriptions you paste ----------
+
+
+class JobPaste(BaseModel):
+    text: str
+    owner: str = "me"
+    model: str = "offline"  # reads the title, company and skills; offline uses a skills list
+    api_key: str = ""       # embeds the JD for Meaning match; used for this request only, never stored
+
+
+@app.post("/api/jobs")
+def save_job(paste: JobPaste) -> dict:
+    ctx = CoachContext(model=paste.model, openrouter_api_key=paste.api_key, owner=paste.owner)
+    try:
+        return job_store.save_job(paste.text, ctx)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except Exception as e:  # model, embedding or database failure: no request details in the message
+        raise HTTPException(502, f"Could not save the job description: {type(e).__name__}") from None
+
+
+@app.get("/api/jobs")
+def list_jobs(owner: str = "me") -> dict:
+    saved = job_store.store().list(owner)
+    return {"jobs": [{k: v for k, v in j.items() if k != "text"} for j in saved]}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(job_id: str, owner: str = "me") -> dict:
+    if not job_store.store().delete(owner, job_id):
+        raise HTTPException(404, "No saved job description with that id.")
+    return {"deleted": job_id}

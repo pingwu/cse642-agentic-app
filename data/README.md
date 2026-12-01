@@ -13,6 +13,6 @@ Everything here is **fictional sample data** for the CSE 642 labs. None of it de
 
 ## Session 10: `jobs/`
 
-Eight **fictional** job postings for the Career Companion's job matching. Each file has three labeled lines
-(`Title:`, `Skills:`, `Interests:`) the graph parses, then a short description the retriever searches.
-Add your own postings in the same shape. With the pgvector retriever, run `scripts/load_jobs.py` after adding one.
+Eight **fictional** demo postings. The Career Companion searches them only until you save your own
+job descriptions in /coach; the tests use them too. Each file has three labeled lines (`Title:`,
+`Skills:`, `Interests:`) the graph parses, then a short description the retriever searches.

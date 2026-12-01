@@ -30,10 +30,11 @@ class CoachContext:
     openrouter_api_key: str = ""
     retriever: str = "lexical"  # Session 10: "lexical" (offline) or "pgvector" (embeddings in Postgres)
     top_k: int = 5              # how many postings retrieve_roles hands to the fan-out
+    owner: str = "me"           # whose saved job descriptions to search (Session 12 adds real sign-in)
 
     def __repr__(self) -> str:  # never print a key into a log or a trace
         key = "***" if self.openrouter_api_key else ""
-        return f"CoachContext(model={self.model!r}, openrouter_api_key={key!r}, retriever={self.retriever!r}, top_k={self.top_k})"
+        return f"CoachContext(model={self.model!r}, openrouter_api_key={key!r}, retriever={self.retriever!r}, top_k={self.top_k}, owner={self.owner!r})"
 
 
 def settings(ctx: CoachContext | None) -> tuple[str, str]:

@@ -1,5 +1,6 @@
 """Session 10 verification: the profile fans out to parallel gap scoring (Send), the reducer
-collects every branch, and the ranking is the same on every run. Offline: no key, no network."""
+collects every branch, and the ranking is the same on every run. Offline: no key, no network.
+With no saved job descriptions, the graph searches the demo postings in data/jobs."""
 from pathlib import Path
 
 from app.career.graph import TOP_ROLES, compile_with_memory, fan_out_gaps, score_gap
@@ -86,10 +87,10 @@ def test_lexical_search_ties_break_by_id():
     assert lexical_search("zzz nothing matches", 3) == lexical_search("zzz nothing matches", 3)
 
 
-def test_pgvector_retriever_needs_a_key():
+def test_meaning_match_needs_a_key():
     import pytest
 
-    from app.career.jobs import pgvector_search
+    from app.career.jobs import search
 
-    with pytest.raises(ValueError):
-        pgvector_search("anything", 3, api_key="")
+    with pytest.raises(ValueError, match="key"):
+        search({"skills": [], "target_role": "x"}, CoachContext(retriever="pgvector"))

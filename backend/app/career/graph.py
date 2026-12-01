@@ -96,8 +96,15 @@ def route_after_profile(state: CareerState) -> Literal["retrieve_roles", "__end_
 
 
 def retrieve_roles(state: CareerState, runtime: Runtime[CoachContext]) -> dict:
-    """Retrieval is just a node: profile in, candidate postings out. The context picks the backend."""
-    return {"role_candidates": search(state["profile"], runtime.context)}
+    """Retrieval is just a node: profile in, candidate postings out. The context picks the backend
+    and whose saved job descriptions to search."""
+    jobs, notes = search(state["profile"], runtime.context)
+    # Only plain fields go into State: never the vectors, and never the full JD text twice.
+    keep = ("job_id", "title", "company", "skills", "interests", "similarity", "source")
+    update: dict = {"role_candidates": [{k: j.get(k) for k in keep} for j in jobs]}
+    if notes:
+        update["errors"] = notes
+    return update
 
 
 class GapTask(TypedDict):
@@ -122,7 +129,8 @@ def score_gap(task: GapTask) -> dict:
     matched = [s for s in need if s in have]
     coverage = len(matched) / len(need) if need else 0.0
     interest = 1.0 if set(task["profile"].get("interests", [])) & set(task["job"]["interests"]) else 0.0
-    is_target = 1.0 if task["profile"].get("target_role", "").lower() == task["job"]["title"].lower() else 0.0
+    target = task["profile"].get("target_role", "").lower().strip()
+    is_target = 1.0 if target and target in task["job"]["title"].lower() else 0.0
     # Weights are a product decision, not a law: change them and watch the ranking move.
     score = round(0.5 * coverage + 0.2 * task["job"]["similarity"] + 0.1 * interest + 0.2 * is_target, 3)
     role = TargetRole(
@@ -167,7 +175,8 @@ def build_training_plan(state: CareerState) -> dict:
     steps = [
         TrainingStep(
             skill=skill,
-            why=f"{top['title']} at {top['company']} asks for it, and your profile does not show it yet.",
+            why=f"{top['title']}{' at ' + top['company'] if top['company'] else ''} asks for it, "
+            "and your profile does not show it yet.",
             first_step=FIRST_STEPS.get(skill, f"Find one free course on {skill} and build something small with it."),
         ).model_dump()
         for skill in top["missing_skills"][:3]
