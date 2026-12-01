@@ -14,7 +14,8 @@ from . import state, storage  # noqa: E402
 import logging  # noqa: E402
 import os  # noqa: E402
 
-from .career.graph import compile_with_memory, postgres_checkpointer  # noqa: E402
+from .career.graph import compile_with_memory, postgres_checkpointer, postgres_store  # noqa: E402
+from .career.memory import NAMESPACE  # noqa: E402
 from .career import jobs as job_store  # noqa: E402
 from .career.llm import CoachContext, load_models, usage_summary, verify_api_key  # noqa: E402
 from .inference import llm_mode, stream_answer  # noqa: E402
@@ -46,19 +47,21 @@ async def chat(session_id: str, prompt: str):
 
 # ---------- Session 9: Career Companion intake (LangGraph) ----------
 
-def _checkpointer():
-    """Postgres when the database is there (docker compose), so threads survive restarts; memory otherwise."""
+def _memory():
+    """Postgres when the database is there (docker compose): threads survive restarts (checkpointer)
+    and what you saved outlives threads (Store). Memory otherwise, and the left panel says so."""
     url = os.getenv("DATABASE_URL")
     if url:
         try:
-            return postgres_checkpointer(url), "postgres"
+            return postgres_checkpointer(url), postgres_store(url), "postgres"
         except Exception as e:  # database not up yet: keep working, but say so
-            logging.getLogger("uvicorn.error").warning("[coach] Postgres checkpointer unavailable (%s): using memory", type(e).__name__)
-    return None, "memory"
+            logging.getLogger("uvicorn.error").warning("[coach] Postgres unavailable (%s): using memory", type(e).__name__)
+    return None, None, "memory"
 
 
-_saver, CHECKPOINTER = _checkpointer()
-coach_graph = compile_with_memory(_saver)
+_saver, coach_store, CHECKPOINTER = _memory()
+coach_graph = compile_with_memory(_saver, coach_store)
+coach_store = coach_graph.store  # the Store the graph uses (InMemoryStore when there is no database)
 
 
 class CoachTurn(BaseModel):
@@ -114,6 +117,8 @@ def _reply(thread_id: str, values: dict, ctx: CoachContext | None = None, seen: 
         "target_roles": values.get("target_roles", []),
         "training_plan": values.get("training_plan", []),
         "approved_resumes": values.get("approved_resumes", {}),
+        "scorecards": values.get("scorecards", {}),
+        "next_step": values.get("next_step"),
         "usage": usage_summary(ctx) if ctx else None,
     }
 
@@ -151,9 +156,8 @@ def coach_state(thread_id: str) -> dict:
 
 @app.post("/api/coach/roles")
 def coach_roles(turn: CoachTurn) -> dict:
-    """Match again after saving more JDs, without reading the resume again.
-    update_state(..., as_node="validate_profile") makes the graph continue as if the profile had
-    just been validated: route_after_profile, retrieve_roles, the fan-out, and on to the end."""
+    """Match again after saving more JDs, without reading the resume again: request "match" sends
+    the parent graph straight to the Jobs section (Session 12: one subgraph per left-panel section)."""
     if not turn.thread_id:
         raise HTTPException(400, "Build your profile first.")
     cfg = {"configurable": {"thread_id": turn.thread_id}}
@@ -161,12 +165,7 @@ def coach_roles(turn: CoachTurn) -> dict:
         raise HTTPException(400, "Build your profile first.")
     ctx = _context(turn)
     seen = _seen_errors(cfg)
-
-    def rerun():
-        coach_graph.update_state(cfg, {}, as_node="validate_profile")
-        return coach_graph.invoke(None, cfg, context=ctx)
-
-    out = _run(rerun, ctx)
+    out = _run(lambda: coach_graph.invoke({"request": "match"}, cfg, context=ctx), ctx)
     return _reply(turn.thread_id, out, ctx, seen)
 
 
@@ -239,11 +238,12 @@ def _resume_reply(thread_id: str, cfg: dict, ctx: CoachContext | None = None, se
     values = snapshot.values or {}
     waiting = [i.value for i in snapshot.interrupts] if snapshot.interrupts else []
     errors = values.get("errors", [])
+    review = next((w for w in waiting if "draft" in w), None)  # a paused interview is not a resume review
     return {
         "thread_id": thread_id,
-        "review": waiting[0] if waiting else None,   # what the person must decide, while paused
-        "status": "waiting" if waiting else values.get("resume_status"),
-        "job": values.get("resume_job"),
+        "review": review,   # what the person must decide, while paused
+        "status": "waiting" if review else values.get("resume_status"),
+        "job": review["job"] if review else values.get("resume_job"),
         "approved_resumes": values.get("approved_resumes", {}),
         "errors": errors[seen:] if seen is not None else [],
         "usage": usage_summary(ctx) if ctx else None,
@@ -265,7 +265,7 @@ def resume_start(req: ResumeStart) -> dict:
 @app.post("/api/resume/decide")
 def resume_decide(d: ResumeDecision) -> dict:
     cfg = {"configurable": {"thread_id": d.thread_id}}
-    if not coach_graph.get_state(cfg).interrupts:
+    if not any("draft" in i.value for i in coach_graph.get_state(cfg).interrupts):
         raise HTTPException(409, "There is no resume waiting for your decision.")
     if d.action not in ("approve", "edit", "reject"):
         raise HTTPException(400, "action must be approve, edit or reject.")
@@ -280,3 +280,140 @@ def resume_decide(d: ResumeDecision) -> dict:
 def resume_state(thread_id: str) -> dict:
     """Pick a paused review back up, or read the approved resumes."""
     return _resume_reply(thread_id, {"configurable": {"thread_id": thread_id}})
+
+
+# ---------- Session 12: the mock interview ----------
+
+
+class InterviewStart(BaseModel):
+    thread_id: str
+    job_id: str
+    model: str = "offline"
+    api_key: str = ""
+    owner: str = "me"
+
+
+class InterviewAnswer(BaseModel):
+    thread_id: str
+    answer: str
+    model: str = "offline"
+    api_key: str = ""
+    owner: str = "me"
+
+
+def _interview_reply(thread_id: str, cfg: dict, ctx: CoachContext | None = None) -> dict:
+    snapshot = coach_graph.get_state(cfg)
+    values = snapshot.values or {}
+    asking = next((i.value for i in snapshot.interrupts if "question" in i.value), None)
+    return {
+        "thread_id": thread_id,
+        "asking": asking,  # the question waiting for your answer, while paused
+        "scorecards": values.get("scorecards", {}),
+        "scorecard": None if asking else values.get("interview_scorecard"),
+        "next_step": values.get("next_step"),
+        "usage": usage_summary(ctx) if ctx else None,
+    }
+
+
+@app.post("/api/interview/start")
+def interview_start(req: InterviewStart) -> dict:
+    cfg = {"configurable": {"thread_id": req.thread_id}}
+    if not (coach_graph.get_state(cfg).values or {}).get("profile"):
+        raise HTTPException(400, "Build your profile first.")
+    job = _find_job(req.job_id, req.owner)
+    ctx = CoachContext(model=req.model, openrouter_api_key=req.api_key, owner=req.owner)
+    _run(lambda: coach_graph.invoke({"request": "interview", "interview_job": job}, cfg, context=ctx), ctx)
+    return _interview_reply(req.thread_id, cfg, ctx)
+
+
+@app.post("/api/interview/answer")
+def interview_answer(a: InterviewAnswer) -> dict:
+    cfg = {"configurable": {"thread_id": a.thread_id}}
+    if not any("question" in i.value for i in coach_graph.get_state(cfg).interrupts):
+        raise HTTPException(409, "There is no interview question waiting for an answer.")
+    ctx = CoachContext(model=a.model, openrouter_api_key=a.api_key, owner=a.owner)
+    _run(lambda: coach_graph.invoke(Command(resume=a.answer), cfg, context=ctx), ctx)
+    return _interview_reply(a.thread_id, cfg, ctx)
+
+
+@app.get("/api/interview")
+def interview_state(thread_id: str) -> dict:
+    return _interview_reply(thread_id, {"configurable": {"thread_id": thread_id}})
+
+
+# ---------- Session 12: carry your data to a new clone (Export / Import) ----------
+
+EXPORT_VERSION = 1
+
+
+@app.get("/api/export")
+def export_data(owner: str = "me") -> dict:
+    """Everything worth keeping, as one JSON file: profile, saved JDs, approved resumes, scorecards."""
+    items = {i.key: i.value for i in coach_store.search(NAMESPACE, limit=1000)}
+    return {
+        "app": "career-companion",
+        "version": EXPORT_VERSION,
+        "profile": items.get("profile"),
+        "jobs": [{k: j.get(k) for k in ("title", "company", "text")} for j in job_store.store().list(owner)],
+        "approved_resumes": [v for k, v in items.items() if k.startswith("resume:")],
+        "scorecards": [v for k, v in items.items() if k.startswith("interview:")],
+    }
+
+
+class ImportFile(BaseModel):
+    app: str
+    version: int
+    profile: dict | None = None
+    jobs: list[dict] = []
+    approved_resumes: list[dict] = []
+    scorecards: list[dict] = []
+    owner: str = "me"
+
+
+@app.post("/api/import")
+def import_data(data: ImportFile) -> dict:
+    """Load an export into this clone. JDs are saved again (word match; save again with a key to embed);
+    the rest goes into the Store, where a new session recalls it."""
+    if data.app != "career-companion" or data.version > EXPORT_VERSION:
+        raise HTTPException(400, "This is not a Career Companion export this version can read.")
+    ctx = CoachContext(owner=data.owner)
+    saved = 0
+    for job in data.jobs:
+        if (job.get("text") or "").strip():
+            job_store.save_job(job["text"], ctx)
+            saved += 1
+    if data.profile:
+        coach_store.put(NAMESPACE, "profile", data.profile)
+    for r in data.approved_resumes:
+        coach_store.put(NAMESPACE, f"resume:{r['job_id']}", r)
+    for c in data.scorecards:
+        coach_store.put(NAMESPACE, f"interview:{c['job_id']}", c)
+    return {"jobs": saved, "approved_resumes": len(data.approved_resumes), "scorecards": len(data.scorecards),
+            "profile": bool(data.profile)}
+
+
+class RecallTurn(BaseModel):
+    model: str = "offline"
+    api_key: str = ""
+    retriever: str = "lexical"
+    owner: str = "me"
+
+
+@app.post("/api/coach/recall")
+def coach_recall(turn: RecallTurn) -> dict:
+    """A new session that starts from what the Store remembers: recall loads your profile, approved
+    resumes and scorecards into a new thread, then the Jobs section matches again."""
+    if not coach_store.get(NAMESPACE, "profile"):
+        raise HTTPException(404, "Nothing remembered yet: build your profile first.")
+    thread_id = str(uuid.uuid4())
+    cfg = {"configurable": {"thread_id": thread_id}}
+    ctx = CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever, owner=turn.owner)
+    out = _run(lambda: coach_graph.invoke({"request": "match"}, cfg, context=ctx), ctx)
+    return _reply(thread_id, out, ctx, 0)
+
+
+@app.get("/api/memory")
+def memory(thread_id: str | None = None) -> dict:
+    """What the Store remembers, for a new session: the page recalls it on open."""
+    items = {i.key: i.value for i in coach_store.search(NAMESPACE, limit=1000)}
+    return {"profile": items.get("profile"), "keys": sorted(items)}

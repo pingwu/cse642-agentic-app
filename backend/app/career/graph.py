@@ -19,6 +19,7 @@ thread_id, carries the answers between calls.
 from typing import Literal
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send
@@ -28,6 +29,8 @@ from typing_extensions import TypedDict
 
 from .jobs import search
 from .llm import CoachContext, complete_json
+from .interview import ask_question, grade_answer, pick_question, route_after_grade, scorecard, start_interview
+from .memory import recall, remember, supervisor
 from .resume import review_resume, route_after_score, save_resume, score_resume, start_resume, write_resume
 from .state import CareerState, TargetRole, TrainingStep, UserProfile
 
@@ -56,13 +59,6 @@ def route_intake(state: CareerState) -> Literal["extract_from_resume", "ask_next
     if len(state.get("intake_answers", [])) < len(QUESTIONS):
         return "ask_next_question"
     return "extract_from_conversation"
-
-
-def route_request(state: CareerState) -> str:
-    """Session 11: the entry router. A resume request goes to the resume loop; anything else is intake."""
-    if state.get("request") == "resume":
-        return "start_resume"
-    return route_intake(state)
 
 
 # ---------- nodes (each returns ONLY the keys it changes) ----------
@@ -195,40 +191,135 @@ def build_training_plan(state: CareerState) -> dict:
     return {"training_plan": steps}
 
 
-# ---------- wiring ----------
+# ---------- wiring: one subgraph per left-panel section (Session 12) ----------
 
-def build_graph() -> StateGraph:
-    g = StateGraph(CareerState, context_schema=CoachContext)
+def _section(name: str) -> StateGraph:
+    return StateGraph(CareerState, context_schema=CoachContext)
+
+
+def profile_graph():
+    """Session 9: a resume or six questions end in one validated profile."""
+    g = _section("profile")
     g.add_node("ask_next_question", ask_next_question)
     g.add_node("extract_from_resume", extract_from_resume)
     g.add_node("extract_from_conversation", extract_from_conversation)
     g.add_node("validate_profile", validate_profile)
+    g.add_conditional_edges(START, route_intake)
+    g.add_edge("ask_next_question", END)
+    g.add_edge("extract_from_resume", "validate_profile")
+    g.add_edge("extract_from_conversation", "validate_profile")
+    g.add_edge("validate_profile", END)
+    return g.compile()
+
+
+def jobs_graph():
+    """Session 10: retrieve your saved JDs, score them in parallel, rank, plan."""
+    g = _section("jobs")
     g.add_node("retrieve_roles", retrieve_roles)
     g.add_node("score_gap", score_gap)
     g.add_node("rank_roles", rank_roles)
     g.add_node("build_training_plan", build_training_plan)
-    # Session 11: the resume loop
+    g.add_edge(START, "retrieve_roles")
+    g.add_conditional_edges("retrieve_roles", fan_out_gaps, ["score_gap", "rank_roles"])
+    g.add_edge("score_gap", "rank_roles")  # rank_roles waits for EVERY score_gap branch
+    g.add_edge("rank_roles", "build_training_plan")
+    g.add_edge("build_training_plan", END)
+    return g.compile()
+
+
+def resume_graph():
+    """Session 11: a bounded rewrite loop, then a pause for your approval."""
+    g = _section("resume")
     g.add_node("start_resume", start_resume)
     g.add_node("write_resume", write_resume)
     g.add_node("score_resume", score_resume)
     g.add_node("review_resume", review_resume, destinations=("review_resume", "save_resume", END))
     g.add_node("save_resume", save_resume)
-
-    g.add_conditional_edges(
-        START, route_request, ["extract_from_resume", "ask_next_question", "extract_from_conversation", "start_resume"]
-    )
-    g.add_edge("ask_next_question", END)
-    g.add_edge("extract_from_resume", "validate_profile")
-    g.add_edge("extract_from_conversation", "validate_profile")
-    g.add_conditional_edges("validate_profile", route_after_profile)
-    g.add_conditional_edges("retrieve_roles", fan_out_gaps, ["score_gap", "rank_roles"])
-    g.add_edge("score_gap", "rank_roles")  # rank_roles waits for EVERY score_gap branch
-    g.add_edge("rank_roles", "build_training_plan")
-    g.add_edge("build_training_plan", END)
+    g.add_edge(START, "start_resume")
     g.add_edge("start_resume", "write_resume")
     g.add_edge("write_resume", "score_resume")
     g.add_conditional_edges("score_resume", route_after_score, ["write_resume", "review_resume"])
     g.add_edge("save_resume", END)
+    return g.compile()
+
+
+def interview_graph():
+    """Session 12: five questions, one pause per answer, adaptive difficulty, a scorecard."""
+    g = _section("interview")
+    g.add_node("start_interview", start_interview)
+    g.add_node("pick_question", pick_question)
+    g.add_node("ask_question", ask_question)
+    g.add_node("grade_answer", grade_answer)
+    g.add_node("scorecard", scorecard)
+    g.add_edge(START, "start_interview")
+    g.add_edge("start_interview", "pick_question")
+    g.add_edge("pick_question", "ask_question")
+    g.add_edge("ask_question", "grade_answer")
+    g.add_conditional_edges("grade_answer", route_after_grade, ["pick_question", "scorecard"])
+    g.add_edge("scorecard", END)
+    return g.compile()
+
+
+APPENDED = ("intake_answers", "errors", "gap_results")  # the operator.add keys in CareerState
+
+
+def as_node(subgraph):
+    """Run a section subgraph inside a parent node and return ONLY what it changed.
+
+    A compiled subgraph added directly as a node hands back its whole final State, and the parent
+    applies its reducers to that: every operator.add list would be appended twice. So the parent
+    node runs the subgraph and returns the difference: the new tail of each appended list, and any
+    other key whose value changed. Interrupts inside the subgraph still pause the whole run, and the
+    checkpointer resumes the subgraph where it stopped."""
+
+    def node(state: CareerState, runtime: Runtime[CoachContext]) -> dict:
+        out = subgraph.invoke(state, context=runtime.context)
+        update = {}
+        for key, value in out.items():
+            if key in APPENDED:
+                new = value[len(state.get(key, [])):]
+                if new:
+                    update[key] = new
+            elif state.get(key) != value:
+                update[key] = value
+        return update
+
+    return node
+
+
+SECTIONS = {"intake": "profile", "match": "jobs", "resume": "resume", "interview": "interview"}
+
+
+def route_section(state: CareerState) -> str:
+    """The parent's router: the section the left panel asked for."""
+    return SECTIONS.get(state.get("request") or "intake", "profile")
+
+
+def after_profile(state: CareerState) -> str:
+    """After the intake: a finished, usable profile goes straight on to matching (as in Session 10)."""
+    if state.get("pending_question"):
+        return "remember"
+    return "jobs" if route_after_profile(state) == "retrieve_roles" else "remember"
+
+
+def build_graph() -> StateGraph:
+    """The parent graph. Each section is a compiled subgraph used as ONE node; they share CareerState,
+    so they read and write the same keys. recall and remember connect a thread to the Store."""
+    g = StateGraph(CareerState, context_schema=CoachContext)
+    g.add_node("recall", recall)
+    g.add_node("profile", as_node(profile_graph()))
+    g.add_node("jobs", as_node(jobs_graph()))
+    g.add_node("resume", as_node(resume_graph()))
+    g.add_node("interview", as_node(interview_graph()))
+    g.add_node("remember", remember)
+    g.add_node("supervisor", supervisor)
+    g.add_edge(START, "recall")
+    g.add_conditional_edges("recall", route_section, ["profile", "jobs", "resume", "interview"])
+    g.add_conditional_edges("profile", after_profile, ["jobs", "remember"])
+    for name in ("jobs", "resume", "interview"):
+        g.add_edge(name, "remember")
+    g.add_edge("remember", "supervisor")
+    g.add_edge("supervisor", END)
     return g
 
 
@@ -249,6 +340,18 @@ def postgres_checkpointer(url: str):
     return saver
 
 
-def compile_with_memory(checkpointer=None):
-    """The app's graph: same topology, plus a checkpointer so answers survive between calls."""
-    return build_graph().compile(checkpointer=checkpointer or InMemorySaver())
+def postgres_store(url: str):
+    """Session 12: the Store in the same Postgres. setup() creates its tables once; safe to call again."""
+    from langgraph.store.postgres import PostgresStore
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+
+    pool = ConnectionPool(url, open=True, kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
+    store = PostgresStore(pool)
+    store.setup()
+    return store
+
+
+def compile_with_memory(checkpointer=None, store=None):
+    """The app's graph: a checkpointer for each thread, and a Store for what outlives threads."""
+    return build_graph().compile(checkpointer=checkpointer or InMemorySaver(), store=store if store is not None else InMemoryStore())

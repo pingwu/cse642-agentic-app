@@ -56,8 +56,8 @@ def test_critic_flags_invented_skills():
 def test_approval_is_blocked_while_claims_are_unbacked():
     graph, cfg, _ = setup()
     out = graph.invoke(Command(resume={"action": "approve"}), cfg, context=CTX)
-    assert "__interrupt__" in out and out.get("approved_resumes", {}) == {}
-    assert any("blocked" in e for e in out["errors"])
+    assert out.get("approved_resumes", {}) == {}
+    assert "blocked" in paused(out)["notice"]
 
 
 def test_edits_at_the_pause_are_kept_then_approved():
@@ -94,13 +94,13 @@ def test_loop_stops_at_three_rounds(monkeypatch):
     monkeypatch.setattr(resume, "coverage", lambda draft, skills: (10, list(skills)))
     _, _, out = setup()
     review = paused(out)
-    assert out["revision_count"] == resume.MAX_ROUNDS
+    assert review["round"] == resume.MAX_ROUNDS
     assert [r["round"] for r in review["rounds"]] == [1, 2, 3]
 
 
 def test_good_coverage_stops_after_one_round():
     _, _, out = setup()
-    assert out["revision_count"] == 1
+    assert paused(out)["round"] == 1
 
 
 def test_two_jds_keep_two_approved_resumes():
@@ -127,7 +127,9 @@ def test_a_paused_review_survives_a_restart():
 
     graph, cfg, _ = setup(BACKED_JOB, saver=postgres_checkpointer(PG))
     restarted = compile_with_memory(postgres_checkpointer(PG))  # a new process, the same database
-    assert restarted.get_state(cfg).next == ("review_resume",)
+    paused_state = restarted.get_state(cfg)
+    assert paused_state.next == ("resume",)  # the parent waits inside its Resume section (Session 12)
+    assert "draft" in paused_state.interrupts[0].value
     out = restarted.invoke(Command(resume={"action": "approve"}), cfg, context=CTX)
     assert "jd-analyst" in out["approved_resumes"]
 
