@@ -13,6 +13,7 @@ import yaml
 from dataclasses import dataclass
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 MODELS_FILE = Path(__file__).resolve().parents[2] / "config" / "models.yaml"
 OFFLINE = "offline"
 
@@ -40,6 +41,22 @@ def settings(ctx: CoachContext | None) -> tuple[str, str]:
     if model != OFFLINE and not key:
         raise ValueError("No OpenRouter key: type one in the app, or pick the offline model.")
     return model, key
+
+
+def verify_api_key(api_key: str) -> None:
+    """Check OpenRouter authentication without invoking a model or returning key metadata."""
+    if not api_key.strip():
+        raise ValueError("Enter an OpenRouter API key first.")
+    response = httpx.get(
+        OPENROUTER_KEY_URL,
+        headers={"Authorization": f"Bearer {api_key.strip()}"},
+        timeout=15,
+    )
+    if response.status_code == 401:
+        raise ValueError("OpenRouter rejected this API key. Check that it is correct and active.")
+    if response.status_code == 403:
+        raise ValueError("This API key is not allowed to check its status.")
+    response.raise_for_status()
 
 
 def complete_json(system: str, user: str, ctx: CoachContext | None) -> dict:

@@ -5,13 +5,14 @@ load_dotenv()
 
 import uuid  # noqa: E402
 
+import httpx  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 from sse_starlette.sse import EventSourceResponse  # noqa: E402
 
 from . import state, storage  # noqa: E402
 from .career.graph import compile_with_memory  # noqa: E402
-from .career.llm import CoachContext, load_models  # noqa: E402
+from .career.llm import CoachContext, load_models, verify_api_key  # noqa: E402
 from .inference import llm_mode, stream_answer  # noqa: E402
 
 app = FastAPI(title="CSE 642 skeleton")
@@ -52,9 +53,26 @@ class CoachTurn(BaseModel):
     answer: str | None = None
 
 
+class ApiKeyCheck(BaseModel):
+    api_key: str
+
+
 @app.get("/api/models")
 def models() -> dict:
     return load_models()
+
+
+@app.post("/api/coach/test-key")
+def test_coach_api_key(check: ApiKeyCheck) -> dict:
+    try:
+        verify_api_key(check.api_key)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(502, f"OpenRouter could not verify this key (HTTP {e.response.status_code}).") from None
+    except httpx.RequestError:
+        raise HTTPException(502, "Could not reach OpenRouter to verify this key.") from None
+    return {"ok": True}
 
 
 @app.post("/api/coach")

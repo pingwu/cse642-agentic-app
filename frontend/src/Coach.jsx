@@ -16,6 +16,8 @@ export default function Coach() {
   const [profile, setProfile] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [checkingKey, setCheckingKey] = useState(false);
+  const [keyCheck, setKeyCheck] = useState(null);
 
   useEffect(() => {
     fetch("/api/models")
@@ -46,6 +48,25 @@ export default function Coach() {
     }
   }
 
+  async function testApiKey() {
+    setCheckingKey(true);
+    setKeyCheck(null);
+    try {
+      const r = await fetch("/api/coach/test-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || r.statusText);
+      setKeyCheck({ ok: true, message: "API key is valid." });
+    } catch (e) {
+      setKeyCheck({ ok: false, message: String(e.message || e) });
+    } finally {
+      setCheckingKey(false);
+    }
+  }
+
   function restart(next) {
     setMode(next);
     setThreadId(null);
@@ -71,9 +92,19 @@ export default function Coach() {
         </select>
         <input placeholder="or a custom OpenRouter model id" value={custom} onChange={(e) => setCustom(e.target.value)} />
         {needsKey && (
-          <input type="password" autoComplete="off" placeholder="OpenRouter API key (sk-or-…)" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+          <>
+            <input type="password" autoComplete="off" placeholder="OpenRouter API key (sk-or-…)" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setKeyCheck(null); }} />
+            <button type="button" disabled={checkingKey || busy || !apiKey.trim()} onClick={testApiKey}>
+              {checkingKey ? "Checking key…" : "Test API key"}
+            </button>
+            {keyCheck && (
+              <p role={keyCheck.ok ? "status" : "alert"} style={{ color: keyCheck.ok ? "#276738" : "#a33" }}>
+                {keyCheck.message}
+              </p>
+            )}
+          </>
         )}
-        <small>Your key stays in this tab and is sent only with your requests. The list comes from backend/config/models.yaml.</small>
+        <small>Your key stays in this tab and is sent only with your requests. Test checks it with OpenRouter without calling a model. The list comes from backend/config/models.yaml.</small>
       </fieldset>
 
       <p>
