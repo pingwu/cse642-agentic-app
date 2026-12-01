@@ -51,6 +51,7 @@ class CoachTurn(BaseModel):
     api_key: str = ""  # used for this request only: goes into runtime context, never into State
     resume_text: str = ""
     answer: str | None = None
+    retriever: str = "lexical"  # Session 10: "lexical" (offline) or "pgvector" (run scripts/load_jobs.py first)
 
 
 class ApiKeyCheck(BaseModel):
@@ -85,7 +86,7 @@ def coach(turn: CoachTurn) -> dict:
         out = coach_graph.invoke(
             update,
             {"configurable": {"thread_id": thread_id}},
-            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key),
+            context=CoachContext(model=turn.model, openrouter_api_key=turn.api_key, retriever=turn.retriever),
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
@@ -97,4 +98,6 @@ def coach(turn: CoachTurn) -> dict:
         "path": out.get("intake_path"),
         "profile": out.get("profile"),
         "errors": out.get("errors", []),
+        "target_roles": out.get("target_roles", []),
+        "training_plan": out.get("training_plan", []),
     }

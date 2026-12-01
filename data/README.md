@@ -10,3 +10,9 @@ Everything here is **fictional sample data** for the CSE 642 labs. None of it de
 **Embedding model, pinned:** `openai/text-embedding-3-small`, 1536 dimensions, through OpenRouter (see `backend/.env.example`). The vector column is `vector(1536)`. If you change the model, change the dimension and re-embed everything: vectors from different models cannot be compared.
 
 **No embedding key?** Load `supabase/seed_vectors.sql` (pre-computed vectors for `reference/`). Instructors rebuild it with `scripts/make_seed_vectors.py`.
+
+## Session 10: `jobs/`
+
+Eight **fictional** job postings for the Career Companion's job matching. Each file has three labeled lines
+(`Title:`, `Skills:`, `Interests:`) the graph parses, then a short description the retriever searches.
+Add your own postings in the same shape. With the pgvector retriever, run `scripts/load_jobs.py` after adding one.

@@ -51,6 +51,16 @@ class TargetRole(BaseModel):  # Session 10
     title: str
     match_score: float = Field(ge=0, le=1)
     missing_skills: list[str] = Field(default_factory=list)
+    job_id: str = ""
+    company: str = ""
+    matched_skills: list[str] = Field(default_factory=list)
+    similarity: float = Field(default=0, ge=0, le=1)  # how close the posting is to the profile (retrieval)
+
+
+class TrainingStep(BaseModel):  # Session 10 stretch
+    skill: str
+    why: str
+    first_step: str
 
 
 # ---------- The graph State ----------
@@ -64,8 +74,11 @@ class CareerState(TypedDict):
     profile: NotRequired[dict]                                 # UserProfile.model_dump(), validated
     errors: Annotated[list[str], operator.add]                 # any node may append
 
-    # Session 10: job match and skill gap (filled by later tags)
-    target_roles: NotRequired[list[dict]]                      # list of TargetRole.model_dump()
+    # Session 10: job match and skill gap
+    role_candidates: NotRequired[list[dict]]                   # retrieve_roles: postings closest to the profile
+    gap_results: Annotated[list[dict], operator.add]           # score_gap runs in PARALLEL (Send): must append
+    target_roles: NotRequired[list[dict]]                      # rank_roles: TargetRole.model_dump(), best first
+    training_plan: NotRequired[list[dict]]                     # stretch: TrainingStep.model_dump()
     # Session 11: resume optimizer
     resume_draft: NotRequired[str]
     ats_score: NotRequired[float]

@@ -17,6 +17,32 @@ The backend keeps three jobs in three files, so you can swap any one without tou
 | Inference | `backend/app/inference.py` | the only code that talks to a model |
 | Storage | `backend/app/storage.py` | saving messages to Postgres |
 
+## Job matching with parallel fan-out (tag `S10`, Session 10)
+
+Session 10 continues the graph after your profile: it finds the job postings closest to you, scores
+every one **in parallel**, and ranks them. The page at http://localhost:5173/coach now shows the roles
+that fit you, the skills you have and the ones to learn, and three first steps.
+
+```bash
+git clone --branch S10 https://github.com/pingwu/cse642-agentic-app.git
+```
+
+| Where | What |
+|---|---|
+| `backend/app/career/graph.py` | `retrieve_roles`, then `fan_out_gaps` sends one `score_gap` per posting (`Send`), then `rank_roles` |
+| `backend/app/career/state.py` | `gap_results` has an `operator.add` reducer: parallel branches append, none overwrites |
+| `backend/app/career/jobs.py` | the two retrievers: word match (offline) and pgvector (embeddings) |
+| `data/jobs/` | eight fictional postings; add your own in the same shape |
+| `backend/tests/test_job_match.py` | branches run in one superstep, the reducer keeps all of them, the ranking is stable |
+
+**Meaning match (pgvector).** Start the app with `docker compose up`, then embed the postings once:
+
+```bash
+OPENROUTER_API_KEY=sk-or-... uv run scripts/load_jobs.py
+```
+
+and choose "Meaning match" in the page. Without a key, "Word match" works offline.
+
 ## Career Companion with LangGraph (tag `S09`, Session 9)
 
 Session 9 adds a LangGraph app at http://localhost:5173/coach. Paste a resume **or** answer six

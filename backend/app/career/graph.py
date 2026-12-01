@@ -1,8 +1,15 @@
-"""Session 9 graph: dual-path intake that always ends in one validated UserProfile.
+"""Career Companion graph. Session 9: dual-path intake that ends in one validated UserProfile.
+Session 10: the profile fans out to parallel gap scoring (Send), and a reducer collects the results.
 
     START -> route_intake --resume------> extract_from_resume -------\
                           --need answer-> ask_next_question -> END    > validate_profile -> END
                           --all answered> extract_from_conversation -/
+
+Session 10 continues from validate_profile:
+
+    validate_profile --profile ok--> retrieve_roles --Send x k--> score_gap (parallel) --> rank_roles
+                     --no profile--> END                                                     |
+                                                                       build_training_plan <-+ -> END
 
 The conversation path is a loop across invocations: each call appends one answer
 (intake_answers has an operator.add reducer), the router checks how many are in, and
@@ -14,10 +21,14 @@ from typing import Literal
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
+from langgraph.types import Send
 from pydantic import ValidationError
 
+from typing_extensions import TypedDict
+
+from .jobs import search
 from .llm import CoachContext, complete_json
-from .state import CareerState, UserProfile
+from .state import CareerState, TargetRole, TrainingStep, UserProfile
 
 QUESTIONS = [
     ("name", "What's your name?"),
@@ -74,6 +85,96 @@ def validate_profile(state: CareerState) -> dict:
     return {"profile": profile.model_dump()}
 
 
+# ---------- Session 10: retrieve, fan out, reduce ----------
+
+TOP_ROLES = 3
+
+
+def route_after_profile(state: CareerState) -> Literal["retrieve_roles", "__end__"]:
+    profile = state.get("profile") or {}
+    return "retrieve_roles" if profile.get("skills") or profile.get("target_role") else END
+
+
+def retrieve_roles(state: CareerState, runtime: Runtime[CoachContext]) -> dict:
+    """Retrieval is just a node: profile in, candidate postings out. The context picks the backend."""
+    return {"role_candidates": search(state["profile"], runtime.context)}
+
+
+class GapTask(TypedDict):
+    """What ONE parallel score_gap branch sees. A Send carries its own input, not the whole State."""
+
+    profile: dict
+    job: dict
+
+
+def fan_out_gaps(state: CareerState) -> list[Send] | Literal["rank_roles"]:
+    """The map step: one Send per candidate posting, all run in the same superstep."""
+    jobs = state.get("role_candidates", [])
+    if not jobs:
+        return "rank_roles"
+    return [Send("score_gap", {"profile": state["profile"], "job": job}) for job in jobs]
+
+
+def score_gap(task: GapTask) -> dict:
+    """One posting against one profile. Returns a ONE-item list: the reducer appends it."""
+    have = {s["name"] for s in task["profile"].get("skills", [])}
+    need = task["job"]["skills"]
+    matched = [s for s in need if s in have]
+    coverage = len(matched) / len(need) if need else 0.0
+    interest = 1.0 if set(task["profile"].get("interests", [])) & set(task["job"]["interests"]) else 0.0
+    is_target = 1.0 if task["profile"].get("target_role", "").lower() == task["job"]["title"].lower() else 0.0
+    # Weights are a product decision, not a law: change them and watch the ranking move.
+    score = round(0.5 * coverage + 0.2 * task["job"]["similarity"] + 0.1 * interest + 0.2 * is_target, 3)
+    role = TargetRole(
+        title=task["job"]["title"],
+        company=task["job"]["company"],
+        job_id=task["job"]["job_id"],
+        match_score=min(score, 1.0),
+        matched_skills=matched,
+        missing_skills=[s for s in need if s not in have],
+        similarity=min(task["job"]["similarity"], 1.0),
+    )
+    return {"gap_results": [role.model_dump()]}
+
+
+def rank_roles(state: CareerState) -> dict:
+    """The reduce step. gap_results keeps growing on a thread, so dedupe by job before ranking."""
+    best: dict[str, dict] = {}
+    for r in state.get("gap_results", []):
+        best[r["job_id"]] = r  # the latest run wins
+    ranked = sorted(best.values(), key=lambda r: (-r["match_score"], r["job_id"]))
+    return {"target_roles": ranked[:TOP_ROLES]}
+
+
+FIRST_STEPS = {
+    "machine learning": "Finish one end-to-end model on a public dataset and write up what failed.",
+    "pytorch": "Rebuild a small classifier from a PyTorch tutorial, then change one layer and compare.",
+    "mlops": "Wrap a model in an API, add a test, and run it in Docker.",
+    "docker": "Put one of your projects in a container and run it with docker compose.",
+    "statistics": "Redo one analysis with a confidence interval and explain it in plain words.",
+    "experimentation": "Design an A/B test for a feature you use daily: metric, sample size, stop rule.",
+    "dbt": "Model three raw tables into one clean table with dbt tests.",
+    "langgraph": "Rebuild this Career Companion's intake graph from the State contract.",
+}
+
+
+def build_training_plan(state: CareerState) -> dict:
+    """Stretch: the missing skills of the top role become a short, ordered plan."""
+    roles = state.get("target_roles", [])
+    if not roles:
+        return {"training_plan": []}
+    top = roles[0]
+    steps = [
+        TrainingStep(
+            skill=skill,
+            why=f"{top['title']} at {top['company']} asks for it, and your profile does not show it yet.",
+            first_step=FIRST_STEPS.get(skill, f"Find one free course on {skill} and build something small with it."),
+        ).model_dump()
+        for skill in top["missing_skills"][:3]
+    ]
+    return {"training_plan": steps}
+
+
 # ---------- wiring ----------
 
 def build_graph() -> StateGraph:
@@ -82,12 +183,20 @@ def build_graph() -> StateGraph:
     g.add_node("extract_from_resume", extract_from_resume)
     g.add_node("extract_from_conversation", extract_from_conversation)
     g.add_node("validate_profile", validate_profile)
+    g.add_node("retrieve_roles", retrieve_roles)
+    g.add_node("score_gap", score_gap)
+    g.add_node("rank_roles", rank_roles)
+    g.add_node("build_training_plan", build_training_plan)
 
     g.add_conditional_edges(START, route_intake)
     g.add_edge("ask_next_question", END)
     g.add_edge("extract_from_resume", "validate_profile")
     g.add_edge("extract_from_conversation", "validate_profile")
-    g.add_edge("validate_profile", END)
+    g.add_conditional_edges("validate_profile", route_after_profile)
+    g.add_conditional_edges("retrieve_roles", fan_out_gaps, ["score_gap", "rank_roles"])
+    g.add_edge("score_gap", "rank_roles")  # rank_roles waits for EVERY score_gap branch
+    g.add_edge("rank_roles", "build_training_plan")
+    g.add_edge("build_training_plan", END)
     return g
 
 
