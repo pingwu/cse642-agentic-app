@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 // then match your profile against them in parallel: ranked roles, skill gaps, three first steps.
 // Session 11: pick a saved JD, the graph tailors your resume in a bounded loop, then pauses
 // (interrupt) for you to approve, edit or reject. Unbacked claims block approval.
+// Session 12: a five-question mock interview with a scorecard; a banner with the supervisor's next
+// best step; memory across sessions (the Store); Export and Import in Settings.
 // Your session is kept by the Postgres checkpointer: this tab remembers its id and picks it back up.
 // Your OpenRouter key stays in this tab's memory and is sent only with your requests.
 
@@ -14,7 +16,7 @@ const SECTIONS = [
   { id: "profile", label: "Profile" },
   { id: "jobs", label: "Jobs & Roles" },
   { id: "resume", label: "Resume" },
-  { id: "interview", label: "Interview", soon: "Session 12" },
+  { id: "interview", label: "Interview" },
   { id: "settings", label: "Settings" },
 ];
 const THREAD_KEY = "career-companion-thread";
@@ -71,6 +73,13 @@ export default function Coach() {
   const [resumeEdit, setResumeEdit] = useState("");
   const [approved, setApproved] = useState({});
   const [resumeMsg, setResumeMsg] = useState("");
+  const [nextStep, setNextStep] = useState(null);
+  const [scorecards, setScorecards] = useState({});
+  const [interviewJobId, setInterviewJobId] = useState("");
+  const [asking, setAsking] = useState(null);
+  const [interviewAnswer, setInterviewAnswer] = useState("");
+  const [scorecard, setScorecard] = useState(null);
+  const [dataMsg, setDataMsg] = useState("");
 
   const chosenModel = custom.trim() || model;
   const needsKey = chosenModel !== "offline";
@@ -85,6 +94,17 @@ export default function Coach() {
     setNotes(data.errors || []);
     if (data.usage) setLastRun({ ...data.usage, model: chosenModel });
     if (data.approved_resumes) setApproved(data.approved_resumes);
+    if (data.scorecards) setScorecards(data.scorecards);
+    if (data.next_step) setNextStep(data.next_step);
+  }
+
+  function applyInterview(data) {
+    setAsking(data.asking);
+    setScorecard(data.scorecard);
+    setScorecards(data.scorecards || {});
+    if (data.asking) setInterviewJobId(data.asking.job.job_id);
+    if (data.next_step) setNextStep(data.next_step);
+    if (data.usage) setLastRun({ ...data.usage, model: chosenModel });
   }
 
   function applyResume(data) {
@@ -121,6 +141,12 @@ export default function Coach() {
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then(applyResume)
         .catch(() => {});
+      fetch(`/api/interview?thread_id=${encodeURIComponent(saved)}`)
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then(applyInterview)
+        .catch(() => {});
+    } else {
+      recallSession();
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -152,6 +178,47 @@ export default function Coach() {
   async function matchAgain() {
     const data = await post("/api/coach/roles", { thread_id: threadId });
     if (data) apply(data);
+  }
+
+  async function recallSession() {
+    // A new session that starts from what the Store remembers (Session 12).
+    const r = await fetch("/api/coach/recall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ retriever }) });
+    if (r.ok) apply(await r.json());
+  }
+
+  async function startInterview() {
+    const data = await post("/api/interview/start", { thread_id: threadId, job_id: interviewJobId });
+    if (data) applyInterview(data);
+  }
+
+  async function sendAnswer() {
+    const data = await post("/api/interview/answer", { thread_id: threadId, answer: interviewAnswer });
+    if (data) { applyInterview(data); setInterviewAnswer(""); }
+  }
+
+  async function exportData() {
+    const data = await (await fetch("/api/export")).json();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `career-companion-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setDataMsg("Exported. Keep the file private: it holds your resume and the jobs you saved.");
+  }
+
+  async function importData(file) {
+    if (!file) return;
+    try {
+      const data = await post("/api/import", JSON.parse(await file.text()));
+      if (!data) return;
+      setDataMsg(`Imported: profile ${data.profile ? "yes" : "no"}, ${data.jobs} jobs, ${data.approved_resumes} resumes, ${data.scorecards} scorecards.`);
+      loadJobs();
+      startOver("resume");
+      await recallSession();
+    } catch {
+      setDataMsg("That file is not a Career Companion export.");
+    }
   }
 
   async function startResume() {
@@ -210,6 +277,8 @@ export default function Coach() {
     setNotes([]);
     setReview(null);
     setApproved({});
+    setAsking(null);
+    setScorecard(null);
     setError("");
   }
 
@@ -240,6 +309,12 @@ export default function Coach() {
       </aside>
 
       <main className="coach-main">
+        {nextStep && (
+          <div className="coach-banner" role="status">
+            <span><strong>Next:</strong> {nextStep.text}</span>
+            {nextStep.section !== section && <button className="coach-quiet" onClick={() => setSection(nextStep.section)}>Go</button>}
+          </div>
+        )}
         {busy && <p className="coach-busy" role="status">Working…</p>}
         {error && <p className="coach-error" role="alert">{error}</p>}
 
@@ -401,6 +476,45 @@ export default function Coach() {
           </section>
         )}
 
+        {section === "interview" && (
+          <section>
+            <h1>Interview</h1>
+            <p className="intro">Five questions for a job you saved. The next question gets harder after a strong answer, and easier after a weak one. Then a scorecard.</p>
+            {!profile ? (
+              <p>Build your profile first.</p>
+            ) : !asking && (
+              <>
+                <select className="coach-input" value={interviewJobId} onChange={(e) => setInterviewJobId(e.target.value)}>
+                  <option value="">Choose a job…</option>
+                  {[...roles, ...savedJobs.filter((j) => !roles.some((r) => r.job_id === j.job_id))].map((j) => (
+                    <option key={j.job_id} value={j.job_id}>{j.title}{j.company ? `, ${j.company}` : ""}{scorecards[j.job_id] ? ` · last ${scorecards[j.job_id].average}/5` : ""}</option>
+                  ))}
+                </select>
+                <button disabled={busy || !interviewJobId} onClick={startInterview}>Start the interview</button>
+              </>
+            )}
+            {asking && (
+              <div className="coach-card">
+                <h2>Question {asking.question.number} of {asking.of} · {({ 1: "warm-up", 2: "standard", 3: "stretch" })[asking.question.level]}</h2>
+                <p className="coach-question">{asking.question.text}</p>
+                <textarea rows={6} value={interviewAnswer} onChange={(e) => setInterviewAnswer(e.target.value)} placeholder="Answer as you would out loud: what you did, how, and the result." />
+                <button disabled={busy || !interviewAnswer.trim()} onClick={sendAnswer}>Send my answer</button>
+              </div>
+            )}
+            {scorecard && !asking && (
+              <div className="coach-card">
+                <h2>Scorecard · {scorecard.title}</h2>
+                <p className="coach-score"><strong>{scorecard.average}</strong> / 5</p>
+                <ol>
+                  {scorecard.questions.map((q) => <li key={q.number}>{q.question} <strong>{q.score}/5</strong></li>)}
+                </ol>
+                {scorecard.strengths.length > 0 && <p><strong>Went well:</strong> {scorecard.strengths.join("; ")}</p>}
+                {scorecard.practise.length > 0 && <p><strong>Practise:</strong> {scorecard.practise.join("; ")}</p>}
+              </div>
+            )}
+          </section>
+        )}
+
         {section === "settings" && (
           <section>
             <h1>Settings</h1>
@@ -438,9 +552,19 @@ export default function Coach() {
               <small>Tokens × the model's price, as OpenRouter reports it. Offline demo always costs $0.</small>
             </fieldset>
             <fieldset className="coach-field">
+              <legend>Your data</legend>
+              <p><small>Export your profile, saved jobs, approved resumes and scorecards to one file. Import it into a new clone, or another computer, to carry on.</small></p>
+              <p className="coach-actions">
+                <button className="coach-quiet" onClick={exportData}>Export</button>
+                <label className="coach-quiet coach-file">Import<input type="file" accept="application/json" onChange={(e) => importData(e.target.files[0])} /></label>
+              </p>
+              {dataMsg && <p role="status"><small>{dataMsg}</small></p>}
+            </fieldset>
+            <fieldset className="coach-field">
               <legend>Your session</legend>
               <p><small>{threadId ? `Saved as ${threadId.slice(0, 8)}…` : "No session yet."}</small></p>
-              <button className="coach-quiet" disabled={!threadId} onClick={() => { startOver("resume"); setSection("profile"); }}>Start over</button>
+              <button className="coach-quiet" disabled={!threadId} onClick={() => { startOver("resume"); setSection("profile"); }}>Start a new session</button>
+              <small>Your profile, approved resumes and scorecards stay remembered; a new session picks them up.</small>
             </fieldset>
           </section>
         )}

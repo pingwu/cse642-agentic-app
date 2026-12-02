@@ -69,3 +69,9 @@ button { margin-top: 0.6rem; padding: 0.5rem 1.1rem; font: inherit; background: 
 .coach-rounds { color: var(--muted); font-size: 0.9rem; margin: 0.3rem 0 0.8rem; }
 .coach-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .coach-actions button { margin: 0; }
+.coach-banner { display: flex; justify-content: space-between; align-items: center; gap: 1rem; background: #fff; border: 1px solid var(--rule); border-left: 3px solid var(--accent); padding: 0.6rem 1rem; margin-bottom: 1rem; }
+.coach-banner button { margin: 0; }
+.coach-question { font-family: "Newsreader", Georgia, serif; font-size: 1.25rem; }
+.coach-score { font-family: "Newsreader", Georgia, serif; font-size: 2rem; margin: 0; }
+.coach-file { display: inline-block; padding: 0.5rem 1.1rem; cursor: pointer; }
+.coach-file input { display: none; }
