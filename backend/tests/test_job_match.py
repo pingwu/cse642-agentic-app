@@ -36,9 +36,24 @@ def test_fan_out_with_no_candidates_skips_to_rank():
 
 
 def test_branches_run_in_the_same_superstep():
-    graph, cfg, _ = run("p1")
-    # The checkpoint taken right after retrieve_roles lists what runs next: all k branches at once.
-    after_retrieve = next(s for s in graph.get_state_history(cfg) if s.next and s.next[0] == "score_gap")
+    """Test the Jobs section on its own: a subgraph is a graph, so it can have its own checkpointer."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    import app.career.graph as g
+
+    profile = run("p0")[2]["profile"]
+    builder = g._section("jobs")
+    builder.add_node("retrieve_roles", g.retrieve_roles)
+    builder.add_node("score_gap", g.score_gap)
+    builder.add_node("rank_roles", g.rank_roles)
+    builder.add_edge(g.START, "retrieve_roles")
+    builder.add_conditional_edges("retrieve_roles", g.fan_out_gaps, ["score_gap", "rank_roles"])
+    builder.add_edge("score_gap", "rank_roles")
+    builder.add_edge("rank_roles", g.END)
+    jobs = builder.compile(checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "p1"}}
+    jobs.invoke({"profile": profile, "intake_answers": []}, cfg, context=CTX)
+    after_retrieve = next(s for s in jobs.get_state_history(cfg) if s.next and s.next[0] == "score_gap")
     assert after_retrieve.next == ("score_gap",) * CTX.top_k
 
 

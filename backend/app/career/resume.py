@@ -95,6 +95,7 @@ def start_resume(state: CareerState) -> dict:
         "revision_count": 0,
         "resume_rounds": [],
         "fact_flags": [],
+        "resume_notice": "",
         "resume_status": "drafting",
     }
 
@@ -150,6 +151,8 @@ def review_resume(state: CareerState, runtime: Runtime[CoachContext]) -> Command
             "missing": state.get("resume_missing", []),
             "fact_flags": state.get("fact_flags", []),
             "rounds": state.get("resume_rounds", []),
+            "round": state.get("revision_count", 0),
+            "notice": state.get("resume_notice", ""),
             "job": state["resume_job"],
         }
     )
@@ -162,13 +165,14 @@ def review_resume(state: CareerState, runtime: Runtime[CoachContext]) -> Command
         draft = str(decision.get("text") or draft)
         score, missing = coverage(draft, state["resume_job"]["skills"])
         flags = fact_check(draft, state, runtime.context)
-        update = {"resume_draft": draft, "ats_score": score, "resume_missing": missing, "fact_flags": flags}
+        update = {"resume_draft": draft, "ats_score": score, "resume_missing": missing, "fact_flags": flags,
+                  "resume_notice": "Edit checked." if not flags else "Edit checked: some claims are still not backed."}
         if flags or not decision.get("approve"):
             return Command(goto="review_resume", update=update)  # ask again, with the edit kept
         return Command(goto="save_resume", update=update)
     if action == "approve":
         if flags:
-            return Command(goto="review_resume", update={"errors": ["Approval blocked: edit out the flagged claims first."]})
+            return Command(goto="review_resume", update={"resume_notice": "Approval blocked: edit out the flagged claims first."})
         return Command(goto="save_resume")
     return Command(goto="review_resume")  # anything else: keep waiting
 
