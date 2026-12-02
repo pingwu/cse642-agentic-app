@@ -63,6 +63,11 @@ class TrainingStep(BaseModel):  # Session 10 stretch
     first_step: str
 
 
+def merge_dicts(old: dict | None, new: dict | None) -> dict:
+    """Reducer for dicts keyed by id: a new entry adds or replaces one key, never wipes the rest."""
+    return {**(old or {}), **(new or {})}
+
+
 # ---------- The graph State ----------
 
 class CareerState(TypedDict):
@@ -79,9 +84,18 @@ class CareerState(TypedDict):
     gap_results: Annotated[list[dict], operator.add]           # score_gap runs in PARALLEL (Send): must append
     target_roles: NotRequired[list[dict]]                      # rank_roles: TargetRole.model_dump(), best first
     training_plan: NotRequired[list[dict]]                     # stretch: TrainingStep.model_dump()
-    # Session 11: resume optimizer
+    # Session 11: what this run is for. The API sets it on every call ("intake" or "resume").
+    request: NotRequired[Literal["intake", "resume"]]
+    # Session 11: resume optimizer (one JD at a time on this thread)
+    resume_job: NotRequired[dict]                              # the saved JD being tailored to
+    resume_original: NotRequired[str]                          # the resume before tailoring
     resume_draft: NotRequired[str]
-    ats_score: NotRequired[float]
-    revision_count: NotRequired[int]
+    ats_score: NotRequired[float]                              # keyword coverage, 0 to 100
+    revision_count: NotRequired[int]                           # rounds so far; the loop stops at 3
+    resume_missing: NotRequired[list[str]]                     # JD skills the draft does not mention
+    fact_flags: NotRequired[list[str]]                         # claims nothing backs; they block approval
+    resume_rounds: NotRequired[list[dict]]                     # one row per round; ONE writer, so no reducer
+    resume_status: NotRequired[Literal["drafting", "approved", "rejected"]]
+    approved_resumes: Annotated[dict, merge_dicts]             # job_id -> approved resume; only save_resume writes
     # Session 12: interview and career memory
     interview_scorecard: NotRequired[dict]

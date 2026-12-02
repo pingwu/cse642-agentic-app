@@ -62,3 +62,10 @@ button { margin-top: 0.6rem; padding: 0.5rem 1.1rem; font: inherit; background: 
   .coach-meta { margin-top: 0.4rem; }
   .coach-main { padding: 1.2rem 1rem 4rem; }
 }
+.coach-flags { border-left: 3px solid #a33; background: #fff6f4; padding: 0.7rem 1rem; margin: 1rem 0; }
+.coach-flags ul { margin: 0.3rem 0; }
+.coach-diff { white-space: pre-wrap; background: var(--paper); border: 1px solid var(--rule); padding: 0.8rem; font-size: 0.9rem; }
+.coach-diff .is-added { background: #e6f2e3; }
+.coach-rounds { color: var(--muted); font-size: 0.9rem; margin: 0.3rem 0 0.8rem; }
+.coach-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.coach-actions button { margin: 0; }

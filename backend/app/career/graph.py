@@ -28,6 +28,7 @@ from typing_extensions import TypedDict
 
 from .jobs import search
 from .llm import CoachContext, complete_json
+from .resume import review_resume, route_after_score, save_resume, score_resume, start_resume, write_resume
 from .state import CareerState, TargetRole, TrainingStep, UserProfile
 
 QUESTIONS = [
@@ -55,6 +56,13 @@ def route_intake(state: CareerState) -> Literal["extract_from_resume", "ask_next
     if len(state.get("intake_answers", [])) < len(QUESTIONS):
         return "ask_next_question"
     return "extract_from_conversation"
+
+
+def route_request(state: CareerState) -> str:
+    """Session 11: the entry router. A resume request goes to the resume loop; anything else is intake."""
+    if state.get("request") == "resume":
+        return "start_resume"
+    return route_intake(state)
 
 
 # ---------- nodes (each returns ONLY the keys it changes) ----------
@@ -199,8 +207,16 @@ def build_graph() -> StateGraph:
     g.add_node("score_gap", score_gap)
     g.add_node("rank_roles", rank_roles)
     g.add_node("build_training_plan", build_training_plan)
+    # Session 11: the resume loop
+    g.add_node("start_resume", start_resume)
+    g.add_node("write_resume", write_resume)
+    g.add_node("score_resume", score_resume)
+    g.add_node("review_resume", review_resume, destinations=("review_resume", "save_resume", END))
+    g.add_node("save_resume", save_resume)
 
-    g.add_conditional_edges(START, route_intake)
+    g.add_conditional_edges(
+        START, route_request, ["extract_from_resume", "ask_next_question", "extract_from_conversation", "start_resume"]
+    )
     g.add_edge("ask_next_question", END)
     g.add_edge("extract_from_resume", "validate_profile")
     g.add_edge("extract_from_conversation", "validate_profile")
@@ -209,6 +225,10 @@ def build_graph() -> StateGraph:
     g.add_edge("score_gap", "rank_roles")  # rank_roles waits for EVERY score_gap branch
     g.add_edge("rank_roles", "build_training_plan")
     g.add_edge("build_training_plan", END)
+    g.add_edge("start_resume", "write_resume")
+    g.add_edge("write_resume", "score_resume")
+    g.add_conditional_edges("score_resume", route_after_score, ["write_resume", "review_resume"])
+    g.add_edge("save_resume", END)
     return g
 
 

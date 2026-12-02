@@ -113,6 +113,7 @@ def _reply(thread_id: str, values: dict, ctx: CoachContext | None = None, seen: 
         "errors": errors[seen:] if seen is not None else [],
         "target_roles": values.get("target_roles", []),
         "training_plan": values.get("training_plan", []),
+        "approved_resumes": values.get("approved_resumes", {}),
         "usage": usage_summary(ctx) if ctx else None,
     }
 
@@ -129,7 +130,7 @@ def _run(fn, ctx: CoachContext):
 @app.post("/api/coach")
 def coach(turn: CoachTurn) -> dict:
     thread_id = turn.thread_id or str(uuid.uuid4())
-    update: dict = {"intake_answers": [turn.answer] if turn.answer is not None else []}
+    update: dict = {"intake_answers": [turn.answer] if turn.answer is not None else [], "request": "intake"}
     if turn.resume_text.strip():
         update["resume_text"] = turn.resume_text
     ctx = _context(turn)
@@ -201,3 +202,81 @@ def delete_job(job_id: str, owner: str = "me") -> dict:
     if not job_store.store().delete(owner, job_id):
         raise HTTPException(404, "No saved job description with that id.")
     return {"deleted": job_id}
+
+
+# ---------- Session 11: tailor a resume to one saved JD, then wait for the person ----------
+
+from langgraph.types import Command  # noqa: E402
+
+
+class ResumeStart(BaseModel):
+    thread_id: str
+    job_id: str
+    model: str = "offline"
+    api_key: str = ""
+    owner: str = "me"
+
+
+class ResumeDecision(BaseModel):
+    thread_id: str
+    action: str             # "approve", "edit" or "reject"
+    text: str | None = None  # the edited resume, for "edit"
+    approve: bool = False    # with "edit": approve the edit in the same step
+    model: str = "offline"
+    api_key: str = ""
+    owner: str = "me"
+
+
+def _find_job(job_id: str, owner: str) -> dict:
+    for job in [*job_store.store().list(owner), *job_store.load_jobs()]:
+        if job["job_id"] == job_id:
+            return {k: job.get(k) for k in ("job_id", "title", "company", "skills")}
+    raise HTTPException(404, "No saved job description with that id.")
+
+
+def _resume_reply(thread_id: str, cfg: dict, ctx: CoachContext | None = None, seen: int | None = None) -> dict:
+    snapshot = coach_graph.get_state(cfg)
+    values = snapshot.values or {}
+    waiting = [i.value for i in snapshot.interrupts] if snapshot.interrupts else []
+    errors = values.get("errors", [])
+    return {
+        "thread_id": thread_id,
+        "review": waiting[0] if waiting else None,   # what the person must decide, while paused
+        "status": "waiting" if waiting else values.get("resume_status"),
+        "job": values.get("resume_job"),
+        "approved_resumes": values.get("approved_resumes", {}),
+        "errors": errors[seen:] if seen is not None else [],
+        "usage": usage_summary(ctx) if ctx else None,
+    }
+
+
+@app.post("/api/resume/start")
+def resume_start(req: ResumeStart) -> dict:
+    cfg = {"configurable": {"thread_id": req.thread_id}}
+    if not (coach_graph.get_state(cfg).values or {}).get("profile"):
+        raise HTTPException(400, "Build your profile first.")
+    job = _find_job(req.job_id, req.owner)
+    ctx = CoachContext(model=req.model, openrouter_api_key=req.api_key, owner=req.owner)
+    seen = _seen_errors(cfg)
+    _run(lambda: coach_graph.invoke({"request": "resume", "resume_job": job}, cfg, context=ctx), ctx)
+    return _resume_reply(req.thread_id, cfg, ctx, seen)
+
+
+@app.post("/api/resume/decide")
+def resume_decide(d: ResumeDecision) -> dict:
+    cfg = {"configurable": {"thread_id": d.thread_id}}
+    if not coach_graph.get_state(cfg).interrupts:
+        raise HTTPException(409, "There is no resume waiting for your decision.")
+    if d.action not in ("approve", "edit", "reject"):
+        raise HTTPException(400, "action must be approve, edit or reject.")
+    ctx = CoachContext(model=d.model, openrouter_api_key=d.api_key, owner=d.owner)
+    seen = _seen_errors(cfg)
+    decision = {"action": d.action, "text": d.text, "approve": d.approve}
+    _run(lambda: coach_graph.invoke(Command(resume=decision), cfg, context=ctx), ctx)
+    return _resume_reply(d.thread_id, cfg, ctx, seen)
+
+
+@app.get("/api/resume")
+def resume_state(thread_id: str) -> dict:
+    """Pick a paused review back up, or read the approved resumes."""
+    return _resume_reply(thread_id, {"configurable": {"thread_id": thread_id}})
