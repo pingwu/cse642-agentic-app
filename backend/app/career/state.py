@@ -85,7 +85,7 @@ class CareerState(TypedDict):
     target_roles: NotRequired[list[dict]]                      # rank_roles: TargetRole.model_dump(), best first
     training_plan: NotRequired[list[dict]]                     # stretch: TrainingStep.model_dump()
     # Session 11: what this run is for. The API sets it on every call ("intake" or "resume").
-    request: NotRequired[Literal["intake", "resume"]]
+    request: NotRequired[Literal["intake", "match", "resume", "interview"]]
     # Session 11: resume optimizer (one JD at a time on this thread)
     resume_job: NotRequired[dict]                              # the saved JD being tailored to
     resume_original: NotRequired[str]                          # the resume before tailoring
@@ -96,6 +96,13 @@ class CareerState(TypedDict):
     fact_flags: NotRequired[list[str]]                         # claims nothing backs; they block approval
     resume_rounds: NotRequired[list[dict]]                     # one row per round; ONE writer, so no reducer
     resume_status: NotRequired[Literal["drafting", "approved", "rejected"]]
+    resume_notice: NotRequired[str]                            # shown at the pause, e.g. why approval was blocked
     approved_resumes: Annotated[dict, merge_dicts]             # job_id -> approved resume; only save_resume writes
-    # Session 12: interview and career memory
-    interview_scorecard: NotRequired[dict]
+    # Session 12: interview (one job at a time on this thread) and the supervisor
+    interview_job: NotRequired[dict]                           # the saved JD the interview is for
+    interview_question: NotRequired[dict]                      # picked BEFORE the pause, so resume keeps it
+    interview_turns: NotRequired[list[dict]]                   # question, answer, score; one writer, replaced
+    interview_level: NotRequired[int]                          # 1 warm-up, 2 standard, 3 stretch
+    interview_scorecard: NotRequired[dict]                     # the latest scorecard
+    scorecards: Annotated[dict, merge_dicts]                   # job_id -> scorecard, kept for every job
+    next_step: NotRequired[dict]                               # the supervisor's banner: text and section

@@ -1,21 +1,84 @@
-# CSE 642 starter app
+# Career Companion
 
-The starter app for **CSE 642, Agentic AI and Applications** at CSTU. You run it in class, then
-grow it across the course into an Agentic RAG app for your own career or service offering.
+Your own AI career coach, running on your computer. Build a profile from your resume, paste the
+job descriptions you find, see which roles fit and what to learn, get a resume tailored to a job
+(approved by you before it is saved), and practise a five-question mock interview. Everything is
+still there next week.
+
+Built across **CSE 642, Agentic AI and Applications** at CSTU with LangGraph. Tag `S12-end` is the
+product release.
+
+## Get started
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running) and Git. Nothing else.
+
+```bash
+git clone --branch S12-end https://github.com/pingwu/cse642-agentic-app.git career-companion
+cd career-companion
+docker compose up --build
+```
+
+The first start takes a few minutes. Then open **http://localhost:5173/coach**.
+
+1. **Settings**: pick a model. **Offline demo** is free and private (nothing leaves your computer);
+   any other model needs your own [OpenRouter key](https://openrouter.ai/keys) and a spending limit
+   on your OpenRouter account. Press **Test API key**.
+2. **Profile**: paste your resume, or answer six questions.
+3. **Jobs & Roles**: paste each job description you found and press **Save this job**, then
+   **Match my profile**. Copy and paste only: never scrape job sites.
+4. **Resume**: pick a job, tailor, read the flags, edit, approve.
+5. **Interview**: pick a job and answer five questions. Read your scorecard.
+
+The banner at the top always suggests the next best step.
+
+| Need | Do this |
+|---|---|
+| Stop (keep your data) | `docker compose down` |
+| Port already in use | `FRONTEND_PORT=15173 BACKEND_PORT=18000 docker compose up` (PowerShell: `$env:FRONTEND_PORT=15173; $env:BACKEND_PORT=18000; docker compose up`), then open http://localhost:15173/coach |
+| Move to another computer or a new clone | **Settings → Export**, then **Settings → Import** there |
+| Upgrade from an earlier tag, keeping your data | `git fetch --tags && git checkout S12-end && docker compose up --build`. Do not run `docker compose down -v`: that deletes your data. |
+| Start completely fresh (deletes everything) | `docker compose down -v` |
+
+**Privacy.** Your data lives in the Postgres database inside Docker on your computer. When you pick a
+model, your resume, answers and job descriptions are sent to that model through OpenRouter. Your
+key is used only for your own requests and is never saved. An export file holds your resume: keep it private.
+
+## How it is built (Sessions 9 to 12)
 
 ```
-React + Vite (browser)  --SSE-->  FastAPI  --->  model (OpenRouter)
-                                     |
-                                     +--->  local Supabase (Postgres)
+left panel:   Profile        Jobs & Roles       Resume          Interview         (Settings)
+                 |                |                |                |
+parent graph: recall -> [profile] -> [jobs]     [resume]        [interview] -> remember -> supervisor
+                         subgraph    subgraph    subgraph         subgraph       (Store)     (next step)
 ```
 
-The backend keeps three jobs in three files, so you can swap any one without touching the others:
+| Where | What |
+|---|---|
+| `backend/app/career/graph.py` | the four section subgraphs and the parent graph that routes to them |
+| `backend/app/career/memory.py` | `recall` and `remember` (the Store, namespace `("user", "local")`) and the `supervisor` |
+| `backend/app/career/interview.py` | five questions, one `interrupt()` per answer, adaptive difficulty, a scorecard |
+| `backend/app/career/resume.py` | Session 11: the bounded resume loop and the approval gate |
+| `backend/app/career/jobs.py` | Session 10: the JDs you paste, and word match or pgvector retrieval |
+| `backend/app/main.py` | the API, Export and Import |
+| `backend/tests/test_mvp.py` | the end-to-end run: profile, JD, match, resume, interview, then a restart |
 
-| Layer | File | Owns |
-|---|---|---|
-| State | `backend/app/state.py` | what this conversation remembers |
-| Inference | `backend/app/inference.py` | the only code that talks to a model |
-| Storage | `backend/app/storage.py` | saving messages to Postgres |
+Run the tests (no key, no Docker): `cd backend && uv run pytest`. With the database from
+`docker compose up`, `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/postgres uv run pytest`
+also runs the restart tests.
+
+## Subgraphs, a supervisor and memory that lasts (tag `S12`, Session 12)
+
+- **One subgraph per section.** Each section is its own compiled graph, run inside one parent node.
+  The parent node returns only what the subgraph changed: added directly, a subgraph hands back its
+  whole State and every `operator.add` list would be appended twice.
+- **The supervisor** reads State after every run and proposes the next best step as a banner. The left
+  panel still routes; the supervisor only suggests.
+- **The interview** picks a question in one node and pauses for your answer in the next, so resuming
+  never changes the question.
+- **Two memories.** The checkpointer remembers one thread. The Store remembers you across threads:
+  profile, approved resumes and scorecards. A new session recalls them.
+- **Your data travels.** Export and Import in Settings. Migrations only add tables, so an upgrade in
+  place keeps everything.
 
 ## Resume tailored to a job, approved by you (tag `S11`, Session 11)
 
@@ -190,3 +253,22 @@ account maps to what it is allowed to use.
 ## License
 
 MIT. See `LICENSE`.
+
+## The starter app underneath (Sessions 3 to 5)
+
+grow it across the course into an Agentic RAG app for your own career or service offering.
+
+```
+React + Vite (browser)  --SSE-->  FastAPI  --->  model (OpenRouter)
+                                     |
+                                     +--->  local Supabase (Postgres)
+```
+
+The backend keeps three jobs in three files, so you can swap any one without touching the others:
+
+| Layer | File | Owns |
+|---|---|---|
+| State | `backend/app/state.py` | what this conversation remembers |
+| Inference | `backend/app/inference.py` | the only code that talks to a model |
+| Storage | `backend/app/storage.py` | saving messages to Postgres |
+
