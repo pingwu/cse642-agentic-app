@@ -183,7 +183,7 @@ class MemoryStore:
 
 
 class PostgresStore:
-    """Table public.job_postings (supabase/migrations). One row per owner and JD."""
+    """Table cse642.job_postings (supabase/migrations). One row per owner and JD."""
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -203,11 +203,11 @@ class PostgresStore:
         vec = "[" + ",".join(f"{x:.6f}" for x in embedding) + "]" if embedding else None
         with self._conn() as conn:
             conn.execute(
-                "insert into public.job_postings (owner, job_id, title, company, skills, interests, content, embedding) "
+                "insert into cse642.job_postings (owner, job_id, title, company, skills, interests, content, embedding) "
                 "values (%s, %s, %s, %s, %s, %s, %s, %s::vector) "
                 "on conflict (owner, job_id) do update set title = excluded.title, company = excluded.company, "
                 "skills = excluded.skills, interests = excluded.interests, content = excluded.content, "
-                "embedding = coalesce(excluded.embedding, public.job_postings.embedding)",
+                "embedding = coalesce(excluded.embedding, cse642.job_postings.embedding)",
                 (owner, job["job_id"], job["title"], job["company"], job["skills"], job["interests"], job["text"], vec),
             )
 
@@ -215,14 +215,14 @@ class PostgresStore:
         with self._conn() as conn:
             rows = conn.execute(
                 "select job_id, title, company, skills, interests, content, embedding is not null "
-                "from public.job_postings where owner = %s order by created_at, job_id",
+                "from cse642.job_postings where owner = %s order by created_at, job_id",
                 (owner,),
             ).fetchall()
         return [_row(r) for r in rows]
 
     def delete(self, owner: str, job_id: str) -> bool:
         with self._conn() as conn:
-            return conn.execute("delete from public.job_postings where owner = %s and job_id = %s", (owner, job_id)).rowcount > 0
+            return conn.execute("delete from cse642.job_postings where owner = %s and job_id = %s", (owner, job_id)).rowcount > 0
 
     def nearest(self, owner: str, vector: list[float], k: int) -> list[dict]:
         vec = "[" + ",".join(f"{x:.6f}" for x in vector) + "]"
@@ -230,7 +230,7 @@ class PostgresStore:
             rows = conn.execute(
                 "select job_id, title, company, skills, interests, content, true, "
                 "1 - (embedding <=> %s::vector) as similarity "
-                "from public.job_postings where owner = %s and embedding is not null "
+                "from cse642.job_postings where owner = %s and embedding is not null "
                 "order by embedding <=> %s::vector limit %s",
                 (vec, owner, vec, k),
             ).fetchall()

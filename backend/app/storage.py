@@ -13,7 +13,7 @@ def save_message(session_id: str, role: str, content: str) -> bool:
     try:
         with psycopg.connect(DB_URL, connect_timeout=2) as conn:
             conn.execute(
-                "insert into public.messages (session_id, role, content) values (%s, %s, %s)",
+                "insert into cse642.messages (session_id, role, content) values (%s, %s, %s)",
                 (session_id, role, content),
             )
         return True
