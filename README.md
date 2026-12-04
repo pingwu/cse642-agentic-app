@@ -176,6 +176,22 @@ runtime context, never in State and never in `config["configurable"]`, because L
 
 Improve it and open a pull request (see `AGENTS.md`): merged changes ship in the next session's tag.
 
+## Deploy it: Cloud Run + Supabase (tags `S12-cloud-start` and `S12-cloud-end`)
+
+`S12-cloud-end` is the Session 12 app made ready for production; `S12-cloud-start` is the same code as `S12-end`. See what production needed with `git diff S12-cloud-start S12-cloud-end --stat`:
+
+| File | Why production needs it |
+|---|---|
+| `frontend/Dockerfile.prod`, `frontend/nginx/default.conf.template` | build the React app once and serve it with nginx; nginx passes `/api` to the backend at `BACKEND_URL` |
+| `backend/Dockerfile.prod` (+ `.dockerignore`) | no `--reload`, listens on Cloud Run's `$PORT`, bakes in `data/jobs`, keeps `.env` out of the image |
+| `supabase/migrations/20261215000000_cse642_schema.sql` | moves the tables into a `cse642` schema, out of Supabase's public Data API |
+| `backend/app/storage.py`, `backend/app/career/jobs.py`, `job_postings.sql` | use `cse642.` table names |
+| `docker-compose.prod.yml` | try the production images locally before you deploy |
+
+Try production locally: `docker compose -f docker-compose.prod.yml up --build`, then open http://localhost:8080. Existing local database from an earlier tag? Run `docker compose down -v` once so the new migration applies.
+
+Step-by-step lab (your own private repo, Supabase project, OpenRouter key and Cloud Run services): ping-ai.com, CSE 642 appendix, "Deploy your app: Cloud Run + Supabase". Never commit `.env`, keys, passwords or personal identifiers.
+
 ## Run it with Docker (Build Checkpoint 2 starting point)
 
 Needs Docker Desktop (running) and Git. Nothing else to install: Python 3.12, Node 22 and Postgres with pgvector run in containers.

@@ -3,8 +3,9 @@
 -- The vector size must match the pinned embedding model (openai/text-embedding-3-small, 1536). The
 -- embedding is empty when the JD was saved without a key; word match still finds it.
 create extension if not exists vector;
+create schema if not exists cse642;
 
-create table if not exists public.job_postings (
+create table if not exists cse642.job_postings (
   id bigint generated always as identity primary key,
   owner text not null,
   job_id text not null,
