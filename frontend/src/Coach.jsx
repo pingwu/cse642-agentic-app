@@ -271,6 +271,7 @@ export default function Coach() {
     setThreadId(null);
     remember(null);
     setQuestion("");
+    setAnswer("");
     setProfile(null);
     setRoles([]);
     setPlan([]);
@@ -323,8 +324,8 @@ export default function Coach() {
             <h1>Tell me about you</h1>
             <p className="intro">Paste your resume, or answer six questions. Both end in the same profile.</p>
             <p>
-              <button disabled={mode === "resume"} onClick={() => startOver("resume")}>Paste a resume</button>{" "}
-              <button disabled={mode === "chat"} onClick={() => { startOver("chat"); send({}); }}>Answer questions</button>
+              <button disabled={busy || mode === "resume"} onClick={() => startOver("resume")}>Paste a resume</button>{" "}
+              <button disabled={busy || mode === "chat"} onClick={() => { startOver("chat"); send({ thread_id: null }); }}>Answer questions</button>
             </p>
             {mode === "resume" && (
               <>
@@ -335,8 +336,8 @@ export default function Coach() {
             {mode === "chat" && question && (
               <>
                 <p><strong>{question}</strong></p>
-                <input className="coach-input" value={answer} onChange={(e) => setAnswer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && answer && (send({ answer }), setAnswer(""))} />
-                <button disabled={busy || !answer} onClick={() => { send({ answer }); setAnswer(""); }}>Send</button>
+                <input className="coach-input" value={answer} onChange={(e) => setAnswer(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !busy && answer.trim() && (send({ answer }), setAnswer(""))} />
+                <button disabled={busy || !answer.trim()} onClick={() => { send({ answer }); setAnswer(""); }}>Send</button>
               </>
             )}
             {profile && (
